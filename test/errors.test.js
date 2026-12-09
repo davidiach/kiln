@@ -63,7 +63,8 @@ test('functions and calls', () => {
 });
 
 test('arrays and constants', () => {
-  has(errorsIn('let a = grid;', 'var grid: [int; 4];'), /is an array; use an element like grid\[i\]/);
+  has(errorsIn('let a = T;', 'let T: [int; 2] = [1, 2];'), /'T' was declared with 'let', so it can't be passed around or sliced/);
+  has(errors('var grid: [int; 4]; var g = grid; fn main() {}'), /'grid' is an array, and can't be used in a constant expression/);
   has(errorsIn('let x = [1, 2];'), /only initialize top-level arrays/);
   has(errors('var a: [int; 0]; fn main() {}'), /must be positive/);
   has(errors('var a: [int; 2] = [1, 2, 3]; fn main() {}'), /room for 2 elements but 3/);

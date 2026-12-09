@@ -10,7 +10,7 @@
 import { CompileError, suggest } from './errors.js';
 import { INTRINSICS, IMPORTS, SPECIAL, FOLDABLE, nearest, isBuiltinName, signatureText } from './builtins.js';
 import {
-  isStruct, isEnum, isAggregate, isPlainEnum, holdsEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
+  isStruct, isEnum, isSlice, sliceOf, holdsSlice, isAggregate, isPlainEnum, holdsEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
   isVector, isMask, laneType, laneCount, laneNames, maskOf, vectorOf, VECTORS,
 } from './types.js';
 
@@ -165,7 +165,16 @@ class Checker {
   }
 
   /** Resolve a type annotation to a scalar type name or a struct symbol. */
-  valueType(node, inStruct = false) {
+  valueType(node, inStruct = false, lazy = false) {
+    if (node.kind === 'SliceType') {
+      // A slice doesn't hold its elements, so a struct may hold a slice of itself.
+      const elem = this.valueType(node.elem, inStruct, true);
+      if (elem === 'str') {
+        this.err('slices of strings are not supported, like arrays of strings', node.elem.span);
+        return 'error';
+      }
+      return elem === 'error' ? 'error' : sliceOf(elem);
+    }
     if (node.kind === 'ArrayType') {
       if (inStruct === 'enum') this.err("an enum variant's fields can't be arrays", node.span, 'keep the array at top level and store an index in the variant');
       else if (inStruct) this.err("struct fields can't be arrays", node.span, 'use an array of structs instead: var items: [Item; 16];');
@@ -174,6 +183,7 @@ class Checker {
     }
     if (SCALARS.includes(node.name) || isVector(node.name)) return node.name;
     const sym = this.top.get(node.name);
+    if (lazy && sym && (sym.kind === 'struct' || sym.kind === 'enum') && sym.state === 'busy') return sym;
     if (sym && sym.kind === 'struct') return this.resolveStruct(sym) ? sym : 'error';
     if (sym && sym.kind === 'enum') return this.resolveEnum(sym) ? sym : 'error';
     const names = [...SCALARS, ...VECTORS, ...this.structs.map((s) => s.name), ...this.enums.map((s) => s.name)];
@@ -336,7 +346,7 @@ class Checker {
    * forms: != is !(==), > is < swapped, <= is !(< swapped), >= is !(<).
    */
   userOperator(e, lt, rt) {
-    const cands = [...(isAggregate(lt) ? lt.operators : []), ...(isAggregate(rt) && rt !== lt ? rt.operators : [])].filter((o) => !o.bad && !o.unary);
+    const cands = [...(lt.operators ?? []), ...(rt !== lt ? rt.operators ?? [] : [])].filter((o) => !o.bad && !o.unary);
     if (!cands.length) return null;
     const fits = (node, t, want) => t === want || (want === 'float' && t === 'int' && this.coercible(node));
     const find = (op, swap) => {
@@ -427,7 +437,7 @@ class Checker {
       if (d.init) {
         const it = this.expr(d.init);
         t = t ? this.coerce(d.init, it, t, `global '${sym.name}'`) : it;
-        if (t !== 'error' && d.init.constValue === undefined) {
+        if (t !== 'error' && it !== 'error' && d.init.constValue === undefined) {
           this.err(`the initial value of global '${sym.name}' must be known at compile time`, d.init.span, 'assign it inside main() instead');
           t = 'error';
         }
@@ -504,7 +514,7 @@ class Checker {
         init = [];
         els.forEach((e, i) => {
           const t = this.coerce(e, types[i], elem, 'array element');
-          if (t !== 'error' && e.constValue === undefined) this.err('array elements must be compile-time constants', e.span);
+          if (t !== 'error' && types[i] !== 'error' && e.constValue === undefined) this.err('array elements must be compile-time constants', e.span);
           init.push(e.constValue ?? 0);
         });
         if (size === null) size = els.length;
@@ -674,6 +684,33 @@ class Checker {
         this.scopes.pop();
         return;
       }
+      case 'ForEach': {
+        // `for x in items`: an array (even a let one: the loop only reads) or a slice
+        let elem = 'error';
+        const sym = s.iter.kind === 'Ident' ? this.lookup(s.iter.name) : null;
+        if (sym && sym.kind === 'array') {
+          if (this.resolveArray(sym)) {
+            this.fn.arrays.add(sym);
+            s.iterArray = sym;
+            elem = sym.elem;
+          }
+        } else {
+          const t = this.expr(s.iter);
+          if (isSlice(t)) elem = t.elem;
+          else if (t !== 'error') this.err(`can't loop over ${article(t)}`, s.iter.span, t === 'int' ? `loop over a range: for ${s.name} in 0..n` : 'loop over an array or a slice');
+        }
+        this.scopes.push(new Map());
+        s.sym = this.declareLocal(s.name, elem, false, true);
+        s.itemsLocal = this.declareLocal(`${s.name}.items`, sliceOf(elem === 'error' ? 'int' : elem), false, true);
+        s.indexLocal = this.declareLocal(`${s.name}.i`, 'int', false, true);
+        this.scopes[this.scopes.length - 1].delete(`${s.name}.items`);
+        this.scopes[this.scopes.length - 1].delete(`${s.name}.i`);
+        this.loops++;
+        this.block(s.body);
+        this.loops--;
+        this.scopes.pop();
+        return;
+      }
       case 'Break':
       case 'Continue':
         if (this.loops === 0) this.err(`'${s.kind.toLowerCase()}' can only be used inside a loop`, s.span);
@@ -764,6 +801,7 @@ class Checker {
         this.err('strings are immutable', tgt.span);
         return false;
       }
+      if (root.indexKind === 'slice') return true; // slices only ever view var arrays
       if (root.indexKind === 'array' && !root.sym.mutable) {
         this.err(`can't ${act} because '${root.sym.name}' was declared with 'let'`, tgt.span, `declare it with 'var ${root.sym.name}' to make it mutable`);
         return false;
@@ -844,8 +882,7 @@ class Checker {
             }
             return sym.type;
           case 'array':
-            this.err(`'${sym.name}' is an array; use an element like ${sym.name}[i]`, e.span, `len(${sym.name}) gives its length`);
-            return 'error';
+            return this.arraySlice(e, sym);
           case 'func':
             this.err(`'${sym.name}' is a function; call it like ${sym.name}(...)`, e.span);
             return 'error';
@@ -870,7 +907,7 @@ class Checker {
           return 'error';
         }
         if (e.op === '-' && isAggregate(t)) {
-          const neg = t.operators.find((o) => o.op === '-' && o.unary && !o.bad);
+          const neg = t.operators?.find((o) => o.op === '-' && o.unary && !o.bad);
           if (neg) {
             if (!this.fn) {
               this.err(`operators defined in an impl can't be used in constant expressions`, e.span);
@@ -957,7 +994,7 @@ class Checker {
           return 'error';
         }
         if (!isStruct(t)) {
-          this.err(`${t} values don't have fields`, e.nameSpan);
+          this.err(`${t} values don't have fields`, e.nameSpan, isSlice(t) && e.name === 'len' ? 'its length is len(...)' : undefined);
           return 'error';
         }
         const i = t.fields.findIndex((f) => f.name === e.name);
@@ -990,6 +1027,11 @@ class Checker {
         }
         const t = this.expr(e.target);
         if (t === 'error') return t;
+        if (isSlice(t)) {
+          e.indexKind = 'slice';
+          if (this.fn) this.fn.imports.add('__trap_bounds');
+          return t.elem;
+        }
         if (isVector(t)) {
           this.err(`can't index into ${article(t)}`, e.target.span, `read a lane with ${laneNames(t).map((n) => `v.${n}`).join(', ')}`);
           return 'error';
@@ -1001,6 +1043,28 @@ class Checker {
         }
         this.err(isStruct(t) ? `can't index into ${article(t)}; use a field like value.${t.fields[0]?.name}` : `can't index into a value of type ${t}`, e.target.span);
         return 'error';
+      }
+      case 'Slice': {
+        for (const b of [e.lo, e.hi]) {
+          if (!b) continue;
+          const bt = this.expr(b);
+          if (bt !== 'int' && bt !== 'error') this.err(`slice bounds must be ints, found ${bt}`, b.span, bt === 'float' ? "convert with 'as int'" : undefined);
+        }
+        const t = this.expr(e.target);
+        if (t === 'error') return t;
+        if (!isSlice(t)) {
+          this.err(t === 'str' ? "strings can't be sliced" : `can't slice ${article(t)}`, e.target.span, t === 'str' ? 'read one byte with s[i]' : 'only arrays and slices can be sliced');
+          return 'error';
+        }
+        // Bounds known at compile time are checked now.
+        const lo = e.lo ? e.lo.constValue : 0;
+        const hi = e.hi ? (e.hi.constValue === undefined ? undefined : e.hi.constValue + (e.inclusive ? 1 : 0)) : undefined;
+        const size = e.target.arrayRef?.size;
+        if (lo !== undefined && lo < 0) this.err(`a slice can't start before 0 (it starts at ${lo})`, e.lo.span);
+        else if (lo !== undefined && hi !== undefined && lo > hi) this.err(`this slice ends (at ${hi}) before it starts (at ${lo})`, e.span);
+        else if (hi !== undefined && size !== undefined && hi > size) this.err(`'${e.target.arrayRef.name}' has ${size} elements, so a slice of it can't end at ${hi}`, e.hi.span);
+        if (this.fn) this.fn.imports.add('__trap_bounds');
+        return t;
       }
       case 'ArrayLit':
         this.err('array literals can only initialize top-level arrays', e.span, "declare it at top level: let values = [1, 2, 3];");
@@ -1112,7 +1176,10 @@ class Checker {
   // arithmetic, with another value of the same struct or with a scalar.
   structBinary(e, lt, rt, bad) {
     const op = e.op;
-    if (EQUALITY.has(op)) return lt === rt ? 'bool' : bad();
+    if (EQUALITY.has(op)) {
+      if (lt === rt && holdsSlice(lt)) return bad(isSlice(lt) ? 'slices have no ==; compare their lengths and elements' : `${lt} holds a slice, and slices have no ==`);
+      return lt === rt ? 'bool' : bad();
+    }
     if (isEnum(lt) || isEnum(rt)) {
       const E = isEnum(lt) ? lt : rt;
       return bad(COMPARE.has(op) ? `define it: impl ${E} { fn <(self, o: ${E}) -> bool { ... } } gives < > <= >=` : `enums only have == and != built in; match on them to work with their fields`);
@@ -1389,8 +1456,8 @@ class Checker {
     }
     const t = this.expr(r);
     if (t === 'error') return bail();
-    if (!isAggregate(t)) {
-      this.err(`${t} values don't have methods`, e.nameSpan);
+    if (!isAggregate(t) || isSlice(t)) {
+      this.err(`${t} values don't have methods`, e.nameSpan, isSlice(t) && e.name === 'len' ? 'its length is len(...)' : undefined);
       return bail();
     }
     e.callee = `${t.name}.${e.name}`;
@@ -1431,6 +1498,7 @@ class Checker {
     for (const a of e.args) {
       const t = this.expr(a);
       if (t === 'void') this.err(`can't print something that has no value`, a.span);
+      else if (holdsSlice(t)) this.err(isSlice(t) ? "can't print a whole slice" : `can't print ${article(t)}, which holds a slice`, a.span, isSlice(t) ? 'print its elements, or its length with len(...)' : undefined);
       else if (t !== 'error') {
         for (const lt of leafTypes(t)) this.fn.imports.add(printImport(lt));
         if (isAggregate(t) || isVector(t)) this.fn.imports.add('__print_s');
@@ -1466,7 +1534,7 @@ class Checker {
       return 'error';
     }
     if (isAggregate(t)) {
-      this.err(`'select' works on single values, not ${isEnum(t) ? 'enums' : 'structs'}`, e.span, 'use cond ? a : b instead');
+      this.err(`'select' works on single values, not ${isEnum(t) ? 'enums' : isSlice(t) ? 'slices' : 'structs'}`, e.span, 'use cond ? a : b instead');
       return 'error';
     }
     e.builtin = 'select';
@@ -1516,6 +1584,22 @@ class Checker {
     return V;
   }
 
+  /** An array's name used as a value: a slice of the whole array. */
+  arraySlice(e, sym) {
+    if (!this.resolveArray(sym)) return 'error';
+    if (!this.fn) {
+      this.err(`'${sym.name}' is an array, and can't be used in a constant expression`, e.span, 'a global slice starts out empty; point it at the array in main()');
+      return 'error';
+    }
+    if (!sym.mutable) {
+      this.err(`'${sym.name}' was declared with 'let', so it can't be passed around or sliced`, e.span, `declare it with 'var ${sym.name}' to use it as a slice, or read an element like ${sym.name}[i]`);
+      return 'error';
+    }
+    this.fn.arrays.add(sym);
+    e.arrayRef = sym;
+    return sliceOf(sym.elem);
+  }
+
   lenCall(e) {
     e.builtin = 'len';
     if (e.args.length !== 1) {
@@ -1534,7 +1618,11 @@ class Checker {
     }
     const t = this.expr(a);
     if (t === 'str') return 'int';
-    if (t !== 'error') this.err(`'len' works on arrays and strings, not ${t}`, a.span);
+    if (isSlice(t)) {
+      e.lenOfSlice = true;
+      return 'int';
+    }
+    if (t !== 'error') this.err(`'len' works on arrays, slices and strings, not ${t}`, a.span);
     return 'error';
   }
 

@@ -271,7 +271,9 @@ class Parser {
     const t = this.peek();
     if (this.eat('[')) {
       const elem = this.type();
-      this.expect(';', "in array type (arrays are written like [int; 16])");
+      // [T] is a slice: a view of (part of) an array
+      if (this.is(']')) return { kind: 'SliceType', elem, span: join(t, this.next()) };
+      this.expect(';', "in array type (arrays are written like [int; 16], slices like [int])");
       const size = this.expr();
       const end = this.expect(']', 'to close the array type');
       return { kind: 'ArrayType', elem, size, span: join(t, end) };
@@ -557,9 +559,14 @@ class Parser {
     const nameTok = this.ident('a loop variable');
     this.expect('in', "in for loop (for loops look like 'for i in 0..10 { }')");
     const start = this.expr();
+    if (this.is('{')) {
+      // for x in items { }: each element of an array or slice
+      const body = this.block();
+      return { kind: 'ForEach', name: nameTok.text, nameSpan: nameTok, iter: start, body, span: t };
+    }
     let inclusive = false;
     if (this.eat('..=')) inclusive = true;
-    else this.expect('..', "in for loop range (ranges look like 'a..b' or 'a..=b')");
+    else this.expect('..', "in for loop range (ranges look like 'a..b' or 'a..=b', or loop over an array: for x in items)");
     const end = this.expr();
     if (!this.is('{')) throw this.error(`expected '{' after for loop range, found ${this.describe(this.peek())}`);
     const body = this.block();
@@ -637,9 +644,18 @@ class Parser {
         e = { kind: 'Call', callee: e.name, calleeSpan: e.span, args, span: join(e.span, close) };
       } else if (this.is('[')) {
         this.next();
-        const index = this.expr();
-        const close = this.expect(']', 'to close the index');
-        e = { kind: 'Index', target: e, index, span: join(e.span, close) };
+        const lo = this.is('..') || this.is('..=') ? null : this.expr();
+        if (this.is('..') || this.is('..=')) {
+          // items[a..b], items[a..], items[..b], items[a..=b]: a slice
+          const inclusive = this.next().text === '..=';
+          const hi = this.is(']') ? null : this.expr();
+          if (inclusive && !hi) throw this.error("a slice with '..=' needs an end: items[a..=b]");
+          const close = this.expect(']', 'to close the slice');
+          e = { kind: 'Slice', target: e, lo, hi, inclusive, span: join(e.span, close) };
+        } else {
+          const close = this.expect(']', 'to close the index');
+          e = { kind: 'Index', target: e, index: lo, span: join(e.span, close) };
+        }
       } else if (this.is('.')) {
         this.next();
         const nameTok = this.ident('a field name');

@@ -31,7 +31,7 @@ export function formatF32(v) {
   return formatFloat(v);
 }
 
-function trapMessage(site, value) {
+function trapMessage(site, value, extra = {}) {
   const where = site.origin === 'user' ? ` (line ${site.line})` : ` (in prelude function '${site.fn}')`;
   switch (site.kind) {
     case 'index':
@@ -40,6 +40,10 @@ function trapMessage(site, value) {
       return `string index ${value} is out of bounds${where}`;
     case 'divzero':
       return `division by zero${where}`;
+    case 'sliceindex':
+      return `index ${value} is out of bounds for ${site.name ? `'${site.name}'` : 'a slice'}, which has ${extra.len} element${extra.len === 1 ? '' : 's'}${where}`;
+    case 'slicerange':
+      return `can't slice ${extra.lo}${site.inclusive ? `..=${(extra.hi - 1) | 0}` : `..${extra.hi}`} out of ${site.name ? `'${site.name}'` : 'a slice'}, which has ${extra.len} element${extra.len === 1 ? '' : 's'}${where}`;
   }
   return `trap${where}`;
 }
@@ -161,6 +165,10 @@ export async function instantiate(compiled, opts = {}) {
       const info = compiled.traps[site];
       throw new KilnRuntimeError(trapMessage(info, value), info);
     },
+    __trap_bounds: (site, lo, hi, len) => {
+      const info = compiled.traps[site];
+      throw new KilnRuntimeError(trapMessage(info, lo, { lo, hi, len }), info);
+    },
   };
 
   const { instance } = await WebAssembly.instantiate(compiled.binary, { env });
@@ -252,9 +260,13 @@ const isVectorType = (t) => /x[24]$/.test(t);
 const zeroLeaf = (t) => (t === 'str' ? '' : isVectorType(t) ? new Uint8Array(16) : 0);
 const leavesOf = (d) => (typeof d === 'string' ? [d] : d.leaves);
 
-/** A value from its leaves (`get(i)`): scalars as is, structs as arrays of fields, enums as { v: tag, f: fields }. */
+/**
+ * A value from its leaves (`get(i)`): scalars as is, structs as arrays of
+ * fields, enums as { v: tag, f: fields }, slices as { ptr, len }.
+ */
 function decode(d, get) {
   if (typeof d === 'string') return get(0);
+  if (d.slice) return { ptr: get(0), len: get(1) };
   if (d.struct) return d.fields.map(([, fd, idx]) => decode(fd, (i) => get(idx[i])));
   const tag = get(0);
   const v = d.variants[tag];
@@ -264,6 +276,7 @@ function decode(d, get) {
 /** Write a decoded value's leaves with `set(i, x)`. Leaves it doesn't set must already be zero. */
 function encode(d, val, set) {
   if (typeof d === 'string') return set(0, val);
+  if (d.slice) return set(0, val.ptr), set(1, val.len);
   if (d.struct) return d.fields.forEach(([, fd, idx], j) => encode(fd, val[j], (i, x) => set(idx[i], x)));
   set(0, val.v);
   d.variants[val.v][1].forEach(([, fd, idx], j) => encode(fd, val.f[j], (i, x) => set(idx[i], x)));
@@ -271,17 +284,36 @@ function encode(d, val, set) {
 
 const zeroValue = (d) => decode(d, (i) => zeroLeaf(leavesOf(d)[i]));
 
+/** Whether two type descriptors (which can be cyclic) describe the same type. */
+function sameType(a, b, seen = new Map()) {
+  if (typeof a === 'string' || typeof b === 'string') return a === b;
+  if (seen.get(a) === b) return true;
+  seen.set(a, b);
+  if (a.slice || b.slice) return !!(a.slice && b.slice) && sameType(a.slice, b.slice, seen);
+  if (a.struct !== b.struct || a.enum !== b.enum) return false;
+  const fields = (x, y) => x.length === y.length && x.every(([n, d, l], i) => n === y[i][0] && String(l) === String(y[i][2]) && sameType(d, y[i][1], seen));
+  if (a.struct) return fields(a.fields, b.fields);
+  return a.variants.length === b.variants.length && a.variants.every(([n, f], i) => n === b.variants[i][0] && fields(f, b.variants[i][1]));
+}
+
 /**
  * The old value `ov` (of type `od`) carried over to type `nd`: struct fields
- * and enum variants match by name, scalars only if their type is the same.
- * Whatever doesn't carry over comes from `bv`, the new program's initial
- * value. `count` tallies scalars kept and reset.
+ * and enum variants match by name, scalars only if their type is the same, a
+ * slice if `count.slice` finds where it points in the new program (see
+ * transferState). Whatever doesn't carry over comes from `bv`, the new
+ * program's initial value. `count` tallies scalars kept and reset.
  */
 function merge(od, nd, ov, bv, count) {
   if (typeof nd === 'string') {
     const ok = od === nd && ov !== undefined;
     count[ok ? 'kept' : 'reset']++;
     return ok ? ov : bv;
+  }
+  if (nd.slice) {
+    const moved = od.slice && count.slice?.(ov, nd);
+    if (!moved) return reset(nd, bv, count);
+    count.kept++;
+    return moved;
   }
   if (nd.struct) {
     if (!od.struct) return reset(nd, bv, count);
@@ -308,6 +340,17 @@ function merge(od, nd, ov, bv, count) {
 function reset(d, bv, count) {
   count.reset++;
   return bv;
+}
+
+/** The array a slice points into, and the index of its first element: { arr, k }. */
+function sliceHome(arrays, ptr, len) {
+  for (const arr of arrays) {
+    const off = ptr - arr.addr;
+    if (!arr.stride || off < 0 || off % arr.stride) continue;
+    const k = off / arr.stride;
+    if (k + len <= arr.length) return { arr, k };
+  }
+  return null;
 }
 
 const ensure = (mem, end) => {
@@ -372,6 +415,14 @@ export function transferState(from, to) {
     strings.set(s, addr);
     return addr;
   };
+  // A slice keeps pointing at the same elements of the array of that name,
+  // if the new program's array still has them; an empty one stays empty.
+  const moveSlice = ({ ptr, len }, nd) => {
+    const home = sliceHome(a.arrays, ptr, len);
+    const arr = home && b.arrays.find((x) => x.name === home.arr.name && sameType(x.type, nd.slice));
+    if (arr && home.k + len <= arr.length) return { ptr: arr.addr + home.k * arr.stride, len };
+    return len === 0 ? { ptr: 0, len: 0 } : null;
+  };
   const note = (entry, count) => {
     if (entry.origin !== 'user') return;
     const list = count.reset === 0 ? report.kept : count.kept === 0 ? report.reset : report.partly;
@@ -413,7 +464,7 @@ export function transferState(from, to) {
       if (!e) return zeroLeaf(newLeaves[i]);
       return newLeaves[i] === 'str' ? newText(e.value) : e.value;
     };
-    const count = { kept: 0, reset: 0 };
+    const count = { kept: 0, reset: 0, slice: moveSlice };
     const val = merge(old.type, g.type, decode(old.type, getOld), decode(g.type, getNew), count);
     const out = newLeaves.map(zeroLeaf);
     encode(g.type, val, (i, x) => (out[i] = x));
@@ -432,10 +483,10 @@ export function transferState(from, to) {
       continue;
     }
     const n = Math.min(old.length, arr.length);
-    const count = { kept: 0, reset: 0 };
+    const count = { kept: 0, reset: 0, slice: moveSlice };
     const oldLeaves = leavesOf(old.type);
     const newLeaves = leavesOf(arr.type);
-    if (JSON.stringify(old.type) === JSON.stringify(arr.type) && !newLeaves.includes('str')) {
+    if (sameType(old.type, arr.type) && !newLeaves.includes('str') && !holdsSliceDesc(arr.type)) {
       // Same element type: copy the bytes.
       new Uint8Array(newMem.buffer, arr.addr, n * arr.stride).set(new Uint8Array(oldMem.buffer, old.addr, n * old.stride));
       count.kept = 1;
@@ -467,7 +518,17 @@ export function transferState(from, to) {
 
 // ------------------------------------------------------------- inspecting state
 
-const typeName = (d) => (typeof d === 'string' ? d : d.struct ?? d.enum);
+const typeName = (d) => (typeof d === 'string' ? d : d.slice ? `[${typeName(d.slice)}]` : d.struct ?? d.enum);
+
+/** Whether a value of this type holds a slice, whose pointer has to move when it's copied to another program. */
+function holdsSliceDesc(d, seen = new Set()) {
+  if (typeof d === 'string') return false;
+  if (d.slice) return true;
+  if (seen.has(d)) return false;
+  seen.add(d);
+  const fields = d.fields ?? d.variants.flatMap((v) => v[1]);
+  return fields.some(([, fd]) => holdsSliceDesc(fd, seen));
+}
 
 /** A vector's 16 bytes as Kiln prints it: f32x4(1.0, 2.0, 3.0, 4.0). */
 function showVector(t, bytes) {
@@ -481,8 +542,11 @@ function showVector(t, bytes) {
   return `${t}(${lanes.join(', ')})`;
 }
 
-/** A decoded value as text, the way print shows it, except that strings are quoted. */
-function show(d, v) {
+/**
+ * A decoded value as text, the way print shows it, except that strings are
+ * quoted and a slice shows which elements of which array it holds.
+ */
+function show(d, v, arrays) {
   if (typeof d === 'string') {
     if (d === 'int') return String(v);
     if (d === 'float') return formatFloat(Number(v.toPrecision(7))); // short enough to scan
@@ -490,10 +554,15 @@ function show(d, v) {
     if (d === 'str') return JSON.stringify(v);
     return v === undefined ? `${d}(?)` : showVector(d, v);
   }
-  if (d.struct) return `${d.struct}(${d.fields.map(([, fd], j) => show(fd, v[j])).join(', ')})`;
+  if (d.slice) {
+    if (v.len === 0 && v.ptr === 0) return '[]';
+    const home = sliceHome(arrays, v.ptr, v.len);
+    return home ? `${home.arr.name}[${home.k}..${home.k + v.len}]` : `[${v.len} at ${v.ptr}]`;
+  }
+  if (d.struct) return `${d.struct}(${d.fields.map(([, fd], j) => show(fd, v[j], arrays)).join(', ')})`;
   const variant = d.variants[v.v];
   if (!variant) return `${d.enum}.? (tag ${v.v})`;
-  const fields = variant[1].map(([, fd], j) => show(fd, v.f[j]));
+  const fields = variant[1].map(([, fd], j) => show(fd, v.f[j], arrays));
   return `${d.enum}.${variant[0]}${fields.length ? `(${fields.join(', ')})` : ''}`;
 }
 
@@ -525,7 +594,7 @@ export function inspectState(inst, { items = 8 } = {}) {
       return leaves[i] === 'str' ? text(e.value) : e.value;
     };
     const value = decode(g.type, get);
-    const entry = { name: g.name, kind: 'global', type: typeName(g.type), value: show(g.type, value), editable: false };
+    const entry = { name: g.name, kind: 'global', type: typeName(g.type), value: show(g.type, value, st.arrays), editable: false };
     if (['int', 'float', 'bool'].includes(g.type)) {
       entry.editable = true;
       entry.exact = g.type === 'bool' ? (value ? 'true' : 'false') : formatFloat(value).replace(/\.0$/, g.type === 'int' ? '' : '.0');
@@ -549,7 +618,7 @@ export function inspectState(inst, { items = 8 } = {}) {
         .join(', ');
     } else {
       const shown = Math.min(items, a.length);
-      const vals = Array.from({ length: shown }, (_, k) => show(a.type, decode(a.type, at(k))));
+      const vals = Array.from({ length: shown }, (_, k) => show(a.type, decode(a.type, at(k)), st.arrays));
       value = `[${vals.join(', ')}${a.length > shown ? ', …' : ''}]`;
     }
     out.push({ name: a.name, kind: 'array', type: `[${typeName(a.type)}; ${a.length}]`, value, editable: false });

@@ -60,6 +60,7 @@ export const IMPORTS = {
   __print_s: { params: [S], ret: 'void' },
   __print_end: { params: [], ret: 'void' },
   __trap: { params: [I, I], ret: 'void' },
+  __trap_bounds: { params: [I, I, I, I], ret: 'void' },
   __sound: { params: [F, I, F, F, F, F], ret: 'void' },
 };
 

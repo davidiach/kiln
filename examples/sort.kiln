@@ -1,0 +1,132 @@
+// Quicksort, one comparison at a time. Each job on the stack is a slice of
+// the bars still to sort; partitioning one splits it into two smaller slices.
+// Press SPACE (or click) to shuffle again.
+
+const N = 80;
+const BAR = WIDTH / N;
+const FLOOR = HEIGHT - 12;
+const STEPS = 2; // comparisons per frame
+
+struct Job {
+  xs: [int],  // the bars this job sorts
+  at: int,    // where they start, for drawing
+  i: int,     // the next bar to compare with the pivot (the last bar)
+  store: int, // bars before this one are smaller than the pivot
+}
+
+var bars: [int; N];
+var jobs: [Job; N / 2]; // jobs never overlap and hold 2 bars or more
+var top = 0;
+var swaps = 0;
+var finished = -1.0;
+var was_down = false;
+
+fn shuffle() {
+  for i in 0..N { bars[i] = 8 + i * (FLOOR - 30) / N; }
+  for i in 0..N {
+    let j = i + (rand() * (N - i) as float) as int;
+    swap(bars, i, j);
+  }
+  swaps = 0;
+  top = 0;
+  finished = -1.0;
+  push(bars, 0);
+}
+
+fn swap(xs: [int], i: int, j: int) {
+  if i == j { return; }
+  let t = xs[i];
+  xs[i] = xs[j];
+  xs[j] = t;
+  swaps += 1;
+}
+
+fn push(xs: [int], at: int) {
+  if len(xs) > 1 {
+    jobs[top] = Job(xs, at, 0, 0);
+    top += 1;
+  }
+}
+
+fn sorted(xs: [int]) -> bool {
+  var last = 0;
+  for x in xs {
+    if x < last { return false; }
+    last = x;
+  }
+  return true;
+}
+
+impl Job {
+  // One comparison; true once the pivot has reached its place.
+  fn step(var self) -> bool {
+    let last = len(self.xs) - 1;
+    if self.i == last {
+      swap(self.xs, self.store, last);
+      return true;
+    }
+    if self.xs[self.i] < self.xs[last] {
+      swap(self.xs, self.i, self.store);
+      self.store += 1;
+    }
+    self.i += 1;
+    return false;
+  }
+}
+
+fn tick(t: float) {
+  if top == 0 { return; }
+  let k = top - 1;
+  let pivot = jobs[k].xs[len(jobs[k].xs) - 1];
+  if jobs[k].step() {
+    let job = jobs[k];
+    top -= 1;
+    push(job.xs[..job.store], job.at);
+    push(job.xs[job.store + 1..], job.at + job.store + 1);
+    let f = 200.0 + pivot as float * 6.0;
+    sound(WAVE_TRIANGLE, f, f, 0.06, 0.15);
+  }
+  if top == 0 && finished < 0.0 { finished = t; }
+}
+
+fn main() {
+  shuffle();
+}
+
+fn frame(t: float) {
+  let down = key_down(KEY_SPACE) || mouse_down();
+  if down && !was_down { shuffle(); }
+  was_down = down;
+  for s in 0..STEPS { tick(t); }
+
+  clear(0x101018);
+  // the job being worked on, and the one it will take up next
+  if top > 0 {
+    let j = jobs[top - 1];
+    rect(j.at * BAR, 14, len(j.xs) * BAR, FLOOR - 14, 0x1c1c30);
+    let x = j.at * BAR + j.i * BAR;
+    rect(x, 14, BAR, FLOOR - 14, 0x2a2a48);
+  }
+  for i in 0..N {
+    let h = bars[i];
+    var c = hsv(h as float / FLOOR as float, 0.65, 0.95);
+    if finished >= 0.0 {
+      // a sweep of light once everything is in place
+      let d = (t - finished) * 120.0 - i as float;
+      if d > 0.0 && d < 8.0 { c = 0xffffff; }
+    }
+    rect(i * BAR, FLOOR - h, BAR - 1, h, c);
+  }
+  if top > 0 {
+    let j = jobs[top - 1];
+    let p = j.at + len(j.xs) - 1;
+    rect(p * BAR, FLOOR - bars[p] - 3, BAR - 1, 2, 0xffffff); // the pivot
+  }
+
+  text(4, 4, sorted(bars) ? "SORTED" : "QUICKSORT", 0xa0a0c0);
+  text(WIDTH - 72, 4, "SWAPS", 0x707090);
+  number(WIDTH - 46, 4, swaps, 0xffffff);
+  text(4, HEIGHT - 8, "JOBS", 0x707090);
+  number(26, HEIGHT - 8, top, 0xffffff);
+  if finished >= 0.0 && t - finished > 3.0 { shuffle(); }
+}

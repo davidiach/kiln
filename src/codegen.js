@@ -12,7 +12,7 @@
 
 import { ByteWriter, OPS, SECTION, I32, F64, VOID_BLOCK, valType, valTypeName, f64Text } from './wasm.js';
 import { IMPORTS } from './builtins.js';
-import { isStruct, isEnum, isAggregate, leafTypes, numericKind, sizeOf, alignOf, isVector, isMask, laneType, laneCount, shapeOf } from './types.js';
+import { isStruct, isEnum, isSlice, isAggregate, leafTypes, numericKind, sizeOf, alignOf, isVector, isMask, laneType, laneCount, shapeOf } from './types.js';
 import { printImport, laneValue, returns } from './checker.js';
 
 const textEncoder = new TextEncoder();
@@ -26,7 +26,7 @@ function mayMutate(e) {
   if (Array.isArray(e)) return e.some(mayMutate);
   if (e.mayMutate !== undefined) return e.mayMutate;
   let m = e.kind === 'MethodCall' && e.method?.selfMode === 'var';
-  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'scrutinee', 'arms', 'guard', 'body']) m ||= mayMutate(e[k]);
+  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'scrutinee', 'arms', 'guard', 'body', 'lo', 'hi']) m ||= mayMutate(e[k]);
   if (e.args) for (const a of e.args) m ||= mayMutate(a);
   e.mayMutate = m;
   return m;
@@ -50,7 +50,7 @@ function vlq(n) {
 
 const CHILDREN = [
   'left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'init', 'value', 'start', 'end', 'body', 'args',
-  'scrutinee', 'arms', 'guard',
+  'scrutinee', 'arms', 'guard', 'iter', 'lo', 'hi',
 ];
 
 /** The local variables a statement or expression mentions (reads or writes), anywhere inside it. */
@@ -127,7 +127,7 @@ function exprSize(e) {
   if (!e || typeof e !== 'object') return 0;
   if (Array.isArray(e)) return e.reduce((n, x) => n + exprSize(x), 0);
   let n = 1;
-  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'scrutinee', 'arms', 'guard', 'body']) n += exprSize(e[k]);
+  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'scrutinee', 'arms', 'guard', 'body', 'lo', 'hi']) n += exprSize(e[k]);
   if (e.args) for (const a of e.args) n += exprSize(a);
   return n;
 }
@@ -135,16 +135,18 @@ function exprSize(e) {
 /**
  * A type as plain data, for transferState: a scalar or vector is its name; a
  * struct or enum lists its leaf types and, for each field, the leaves that
- * hold it.
+ * hold it; a slice names its element type. A struct that holds a slice of
+ * itself makes a cycle.
  */
 function describeType(t, memo) {
   if (!isAggregate(t)) return t;
   if (memo.has(t)) return memo.get(t);
+  const d = isSlice(t) ? { slice: null, leaves: t.leafTypes } : isStruct(t) ? { struct: t.name, leaves: t.leafTypes } : { enum: t.name, leaves: t.leafTypes };
+  memo.set(t, d); // first, for the cycles
   const field = (f, leaves) => [f.name, describeType(f.type, memo), leaves];
-  const d = isStruct(t)
-    ? { struct: t.name, leaves: t.leafTypes, fields: t.fields.map((f, i) => field(f, range(t.fieldLeaf[i], leafTypes(f.type).length))) }
-    : { enum: t.name, leaves: t.leafTypes, variants: t.variants.map((v) => [v.name, v.fields.map((f, i) => field(f, v.fieldLeaves[i]))]) };
-  memo.set(t, d);
+  if (isSlice(t)) d.slice = describeType(t.elem, memo);
+  else if (isStruct(t)) d.fields = t.fields.map((f, i) => field(f, range(t.fieldLeaf[i], leafTypes(f.type).length)));
+  else d.variants = t.variants.map((v) => [v.name, v.fields.map((f, i) => field(f, v.fieldLeaves[i]))]);
   return d;
 }
 
@@ -896,6 +898,18 @@ class FnGen {
     this.emit('call', this.gen.importByName.get(name));
   }
 
+  /** A failed slice bounds check: __trap_bounds(site, a, b, len) with the values involved. */
+  trapBounds(info, a, b, len) {
+    const owner = this.inlineStack[this.inlineStack.length - 1] ?? this.sym;
+    const site = this.gen.trapSite({ ...info, origin: owner.origin, fn: owner.name });
+    this.emit('i32.const', site);
+    this.emit('local.get', a);
+    this.emit('local.get', b);
+    this.emit('local.get', len);
+    this.callImport('__trap_bounds');
+    this.emit('unreachable');
+  }
+
   trap(info, valueLocal) {
     const owner = this.inlineStack[this.inlineStack.length - 1] ?? this.sym;
     const site = this.gen.trapSite({ ...info, origin: owner.origin, fn: owner.name });
@@ -1038,6 +1052,12 @@ class FnGen {
         return { ...p, offset: p.offset + S.fieldOffset[i], type };
       }
       case 'Index': {
+        if (e.indexKind === 'slice') {
+          const t = this.temp('int');
+          this.sliceElement(e);
+          this.emit('local.set', t);
+          return { kind: 'mem', dyn: t, offset: 0, type: e.type, temps: [t] };
+        }
         if (e.indexKind !== 'array') return null;
         const arr = e.sym;
         const c = e.index.constValue;
@@ -1226,6 +1246,70 @@ class FnGen {
         else this.emit('i32.const', endConst);
         this.emit(s.inclusive ? 'i32.gt_s' : 'i32.ge_s');
         this.brIf(brk, 'exit loop');
+        this.open('block', VOID_BLOCK, cont);
+        this.loops.push({ brk, cont });
+        this.block(s.body);
+        this.loops.pop();
+        this.close();
+        this.emit('local.get', i);
+        this.emit('i32.const', 1);
+        this.emit('i32.add');
+        this.emit('local.set', i);
+        this.br(top, 'repeat');
+        this.close();
+        this.close();
+        this.endScope(mark);
+        return;
+      }
+      case 'ForEach': {
+        const mark = this.declared.length;
+        const elem = s.sym.type;
+        const arr = s.iterArray;
+        // An array's address and length are constants; a slice is evaluated once.
+        // A slice in a variable that the body doesn't change is read in place.
+        let ptr;
+        let len;
+        const root = s.iter.kind === 'Ident' || s.iter.kind === 'Field' ? rootSym(s.iter) : null;
+        if (!arr && root?.kind === 'local' && !assignsTo(s.body, root)) {
+          [ptr, len] = this.place(s.iter).idx;
+        } else if (!arr) {
+          this.expr(s.iter);
+          [ptr, len] = this.declare(s.itemsLocal);
+          this.emit('local.set', len);
+          this.emit('local.set', ptr);
+        }
+        const [i] = this.declare(s.indexLocal);
+        this.emit('i32.const', 0);
+        this.emit('local.set', i);
+        const x = this.declare(s.sym);
+        const brk = {};
+        const top = {};
+        const cont = {};
+        this.open('block', VOID_BLOCK, brk);
+        this.open('loop', VOID_BLOCK, top);
+        this.emit('local.get', i);
+        if (arr) this.emit('i32.const', arr.size);
+        else this.emit('local.get', len);
+        this.emit('i32.ge_u');
+        this.brIf(brk, 'exit loop');
+        // the loop variable is a copy of the element
+        const types = leafTypes(elem);
+        const offsets = isAggregate(elem) ? elem.leafOffsets : [0];
+        const base = arr ? arr.addr : 0;
+        const at = types.length > 1 ? this.temp('int') : null;
+        this.emit('local.get', i);
+        this.scale(sizeOf(elem));
+        if (!arr) {
+          this.emit('local.get', ptr);
+          this.emit('i32.add');
+        }
+        if (at !== null) this.emit('local.set', at);
+        types.forEach((t, j) => {
+          if (at !== null) this.emit('local.get', at);
+          this.load(t, base + offsets[j]);
+          this.emit('local.set', x[j]);
+        });
+        if (at !== null) this.release(at);
         this.open('block', VOID_BLOCK, cont);
         this.loops.push({ brk, cont });
         this.block(s.body);
@@ -1458,6 +1542,24 @@ class FnGen {
       return;
     }
 
+    if (t.kind === 'Index' && t.indexKind === 'slice' && !isAggregate(type)) {
+      this.sliceElement(t);
+      if (compound) {
+        const at = this.temp('int');
+        this.emit('local.tee', at);
+        this.emit('local.get', at);
+        this.release(at);
+        this.load(type, 0);
+        this.expr(s.value);
+        if (s.opMethod) this.emit('call', s.opMethod.sym);
+        else this.binopStack(s.op, type, s.value.type, s);
+      } else {
+        this.expr(s.value);
+      }
+      this.store(type, 0);
+      return;
+    }
+
     // Everything else: variables, fields, struct elements.
     const p = this.place(t);
     if (compound) {
@@ -1489,6 +1591,122 @@ class FnGen {
   }
 
   /** Leaves the byte offset (index * element size) on the stack, after a bounds check. */
+  /** Multiply the int on the stack by an element size: a shift when it's a power of two. */
+  scale(size) {
+    if (size === 1) return;
+    if ((size & (size - 1)) === 0) {
+      this.emit('i32.const', Math.log2(size));
+      this.emit('i32.shl');
+    } else {
+      this.emit('i32.const', size);
+      this.emit('i32.mul');
+    }
+  }
+
+  /**
+   * A slice's pointer and length in locals: the variable's own when the
+   * slice is (a field of) a local, else temps holding the value.
+   */
+  sliceLocals(e) {
+    let root = e;
+    while (root.kind === 'Field') root = root.target;
+    if (root.kind === 'Ident' && root.sym?.kind === 'local' && !e.arrayRef) {
+      const p = this.place(e);
+      return { ptr: p.idx[0], len: p.idx[1], temps: [] };
+    }
+    const ptr = this.temp('int');
+    const len = this.temp('int');
+    this.expr(e);
+    this.emit('local.set', len);
+    this.emit('local.set', ptr);
+    return { ptr, len, temps: [ptr, len] };
+  }
+
+  /** What a bounds error should call the thing being indexed: 'xs', 'poly.pts', or nothing for a temporary. */
+  describeSlice(e) {
+    const parts = [];
+    while (e.kind === 'Field') {
+      parts.unshift(e.name);
+      e = e.target;
+    }
+    return e.kind === 'Ident' ? [e.name, ...parts].join('.') : null;
+  }
+
+  /** Push the address of element e.index of the slice e.target, after checking the index. */
+  sliceElement(e) {
+    const sl = this.sliceLocals(e.target);
+    const idx = this.temp('int');
+    this.expr(e.index);
+    this.emit('local.tee', idx);
+    this.emit('local.get', sl.len);
+    this.emit('i32.ge_u');
+    this.open('if', VOID_BLOCK);
+    this.trapBounds({ kind: 'sliceindex', name: this.describeSlice(e.target), line: e.span.line, col: e.span.col }, idx, idx, sl.len);
+    this.close();
+    this.emit('local.get', sl.ptr);
+    this.emit('local.get', idx);
+    this.scale(sizeOf(e.type));
+    this.emit('i32.add');
+    this.release(idx, ...sl.temps);
+  }
+
+  /** items[lo..hi]: push the new slice's pointer and length, after checking 0 <= lo <= hi <= len. */
+  slice(e) {
+    const size = sizeOf(e.type.elem);
+    const arr = e.target.arrayRef;
+    const lo = e.lo ? e.lo.constValue : 0;
+    const hi = e.hi ? (e.hi.constValue === undefined ? undefined : e.hi.constValue + (e.inclusive ? 1 : 0)) : arr?.size;
+    if (arr && lo !== undefined && hi !== undefined) {
+      // checked by the checker already
+      this.emit('i32.const', arr.addr + lo * size);
+      this.emit('i32.const', hi - lo);
+      return;
+    }
+    const sl = arr ? null : this.sliceLocals(e.target);
+    const pushLen = () => (arr ? this.emit('i32.const', arr.size) : this.emit('local.get', sl.len));
+    const l = this.temp('int');
+    const h = this.temp('int');
+    if (e.lo) this.expr(e.lo);
+    else this.emit('i32.const', 0);
+    this.emit('local.set', l);
+    if (e.hi) {
+      this.expr(e.hi);
+      if (e.inclusive) {
+        this.emit('i32.const', 1);
+        this.emit('i32.add');
+      }
+    } else {
+      pushLen();
+    }
+    this.emit('local.set', h);
+    // hi <= len and lo <= hi, both unsigned, so a negative lo or hi fails too
+    this.emit('local.get', h);
+    pushLen();
+    this.emit('i32.gt_u');
+    this.emit('local.get', l);
+    this.emit('local.get', h);
+    this.emit('i32.gt_u');
+    this.emit('i32.or');
+    this.open('if', VOID_BLOCK);
+    const len = arr ? this.temp('int') : sl.len;
+    if (arr) {
+      this.emit('i32.const', arr.size);
+      this.emit('local.set', len);
+    }
+    this.trapBounds({ kind: 'slicerange', name: this.describeSlice(e.target), inclusive: !!e.inclusive, line: e.span.line, col: e.span.col }, l, h, len);
+    if (arr) this.release(len);
+    this.close();
+    if (arr) this.emit('i32.const', arr.addr);
+    else this.emit('local.get', sl.ptr);
+    this.emit('local.get', l);
+    this.scale(size);
+    this.emit('i32.add');
+    this.emit('local.get', h);
+    this.emit('local.get', l);
+    this.emit('i32.sub');
+    this.release(l, h, ...(sl ? sl.temps : []));
+  }
+
   arrayOffset(e) {
     const arr = e.sym;
     const size = sizeOf(arr.elem);
@@ -1523,6 +1741,12 @@ class FnGen {
     switch (e.kind) {
       case 'Ident':
       case 'Field': {
+        if (e.arrayRef) {
+          // an array used as a value: a slice of all of it
+          this.emit('i32.const', e.arrayRef.addr);
+          this.emit('i32.const', e.arrayRef.size);
+          return;
+        }
         const p = this.place(e);
         if (p) {
           this.loadPlace(p);
@@ -1628,7 +1852,21 @@ class FnGen {
         return this.methodCall(e);
       case 'Match':
         return this.match(e, e.type);
+      case 'Slice':
+        this.slice(e);
+        return;
       case 'Index':
+        if (e.indexKind === 'slice') {
+          if (isAggregate(e.type)) {
+            const p = this.place(e);
+            this.loadPlace(p);
+            this.release(...p.temps);
+          } else {
+            this.sliceElement(e);
+            this.load(e.type, 0);
+          }
+          return;
+        }
         if (e.indexKind === 'array') {
           if (isAggregate(e.type)) {
             const p = this.place(e);
@@ -1960,8 +2198,14 @@ class FnGen {
         return;
       }
       case 'len':
+        if (e.lenOfSlice) {
+          const sl = this.sliceLocals(e.args[0]);
+          this.emit('local.get', sl.len);
+          this.release(...sl.temps);
+          return;
+        }
         this.expr(e.args[0]);
-        this.emit('i32.load', 2, 0);
+        this.emit('i32.load', 2, 0); // a string's length is its first word
         return;
       case 'import':
         for (const a of e.args) this.expr(a);

@@ -22,8 +22,49 @@
 
 export const isStruct = (t) => typeof t === 'object' && t !== null && t.kind === 'struct';
 export const isEnum = (t) => typeof t === 'object' && t !== null && t.kind === 'enum';
-/** Structs and enums: values made of several leaves. */
-export const isAggregate = (t) => isStruct(t) || isEnum(t);
+export const isSlice = (t) => typeof t === 'object' && t !== null && t.kind === 'slice';
+/** Structs, enums and slices: values made of several leaves. */
+export const isAggregate = (t) => isStruct(t) || isEnum(t) || isSlice(t);
+
+// One slice type per element type, so that === compares them.
+const sliceTypes = { objects: new WeakMap(), names: new Map() };
+
+/**
+ * The slice type [elem]: a view of part of an array. Arrays never move or
+ * go away (they are all global), so a slice is just the address of its
+ * first element and a length: two int leaves, like a small struct.
+ */
+export function sliceOf(elem) {
+  const cache = typeof elem === 'object' ? sliceTypes.objects : sliceTypes.names;
+  let s = cache.get(elem);
+  if (!s) {
+    s = {
+      kind: 'slice',
+      elem,
+      name: `[${String(elem)}]`,
+      leafTypes: ['int', 'int'],
+      leafPaths: ['ptr', 'len'],
+      leafOffsets: [0, 4],
+      size: 8,
+      align: 4,
+      toString() {
+        return this.name;
+      },
+    };
+    cache.set(elem, s);
+  }
+  return s;
+}
+
+/** True for a slice, or a struct or enum with a slice somewhere inside. */
+export function holdsSlice(t, seen = new Set()) {
+  if (isSlice(t)) return true;
+  if (seen.has(t)) return false;
+  seen.add(t);
+  if (isStruct(t)) return t.fields.some((f) => holdsSlice(f.type, seen));
+  if (isEnum(t)) return t.variants.some((v) => v.fields.some((f) => holdsSlice(f.type, seen)));
+  return false;
+}
 
 // lane: the Kiln type of one lane; n: how many; shape: the wasm instruction
 // family that works on it; mask: what comparing two of them gives.
@@ -82,7 +123,7 @@ export function alignOf(t) {
  * leaves are all ints: adding enum tags would make values of no variant.
  */
 export function numericKind(t) {
-  if (!isStruct(t) || holdsEnum(t)) return null;
+  if (!isStruct(t) || holdsEnum(t) || holdsSlice(t)) return null;
   const ls = t.leafTypes;
   for (const k of ['float', 'int', 'f32x4', 'i32x4', 'f64x2']) if (ls.every((l) => l === k)) return k;
   return null;

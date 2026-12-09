@@ -35,8 +35,8 @@ code on the left and watch it run at native speed on a 320×240 screen on the ri
 <td><img src="docs/img/sequencer.png" width="320" alt="Step sequencer"><br><sub><b>sequencer</b>: click to compose; a 16-step drum and melody loop</sub></td>
 </tr>
 <tr>
+<td><img src="docs/img/sort.png" width="320" alt="Quicksort"><br><sub><b>sort</b>: quicksort one comparison at a time, on a stack of slices</sub></td>
 <td><img src="docs/img/hello.png" width="320" alt="Hello, Kiln"><br><sub><b>hello</b>: a guided first program</sub></td>
-<td></td>
 </tr>
 </table>
 
@@ -96,6 +96,8 @@ What carries over is matched by name, so a value survives as long as its meaning
   reordered, and keep the fields that still exist. A value whose type changed (an `int` that became a `float`, say)
   starts as declared.
 - Arrays keep as many elements as both versions have.
+- A slice keeps pointing at the same elements of the array of that name, even if the array moved or grew. If they're
+  gone, it starts as declared.
 - A string keeps its text, even if you edited its literal out of the program.
 - The status line says what happened, for example `↻ updated, state kept · reset speed · new lives`.
 
@@ -149,7 +151,7 @@ fn frame(t: float) {
 
 ```rust
 const N = 64;                     // compile-time constant (folded away)
-var grid: [int; N * N];           // arrays are global, zeroed, bounds-checked
+var grid: [int; N * N];           // arrays are global, zeroed, bounds-checked; functions take slices of them
 let palette = [0x000000, 0xff8800, 0xffffff];
 var score = 0;                    // mutable global
 
@@ -167,13 +169,13 @@ fn main() {
 }
 ```
 
-- **Types:** `int` (i32), `float` (f64), `bool`, `str`, structs, enums, SIMD vectors, and fixed-size global arrays of any of
-  those except `str`.
+- **Types:** `int` (i32), `float` (f64), `bool`, `str`, structs, enums, SIMD vectors, fixed-size global arrays of any of
+  those except `str`, and [slices](#slices) of those arrays.
 - **No silent conversions.** `int + float` is an error that suggests `as float`. One concession for
   comfort: integer *literals* (and untyped integer constants) adapt to float context, so `x * 2` works when `x` is a float.
 - **`let` is immutable, `var` is mutable.** Assigning to a `let` is a compile error with a fix-it hint.
-- **Control flow:** `if`/`else if`/`else`, `while`, `for i in a..b` and `a..=b`, `break`, `continue`, `return`, `match`,
-  and `cond ? a : b`.
+- **Control flow:** `if`/`else if`/`else`, `while`, `for i in a..b` and `a..=b`, `for x in array_or_slice`, `break`,
+  `continue`, `return`, `match`, and `cond ? a : b`.
 - **Operators:** the usual arithmetic, comparison and logical operators (short-circuiting), plus `& | ^ ~ << >> >>>` and
   compound assignment. Bitwise operators bind tighter than comparisons, so `x & 1 == 1` means what it looks like.
 - **Built-ins** compile to single wasm instructions where possible (`sqrt`, `floor`, `min`, `abs`, `select`, ...);
@@ -449,6 +451,49 @@ arms read are copied first, so bindings keep the values they matched. The [sand]
 falling-sand world of 17,600 cells, each an `enum Cell { Air, Wall, Sand, Water, Plant, Fire(life: int), Smoke(life: int) }`,
 and its whole physics is a match on the cell.
 
+### Slices
+
+Arrays are global, but functions can still work on them: a **slice** `[T]` is a view of part of an array, and a `var`
+array used as a value is a slice of all of it.
+
+```rust
+var heights: [int; 320];
+
+fn sum(xs: [int]) -> int {
+  var t = 0;
+  for x in xs { t += x; }                 // for-each works on arrays and slices
+  return t;
+}
+
+fn smooth(xs: [int]) {
+  for i in 1..len(xs) - 1 {
+    xs[i] = (xs[i - 1] + 2 * xs[i] + xs[i + 1]) / 4;   // writes go to the array
+  }
+}
+
+fn main() {
+  smooth(heights[100..200]);              // also heights[a..=b], heights[a..] and heights[..b]
+  print(sum(heights), sum(heights[..10]), len(heights[5..]));
+}
+```
+
+- A slice is two wasm values, a pointer and a length (`$xs.ptr` and `$xs.len`), so passing or returning one costs
+  nothing. Slices can be locals, parameters, return values, struct and enum fields, globals and array elements. A
+  global slice starts out empty.
+- Reading or writing `xs[i]` is bounds-checked, and so is slicing:
+  `can't slice 2..9 out of 'xs', which has 5 elements (line 12)`. Constant bounds on an array are checked when you
+  compile, so `heights[100..200]` is just two constants.
+- `for x in xs` evaluates `xs` once and reads each element when it gets to it, so it sees writes to elements ahead of
+  it. A slice in a local variable is walked in place. `x` is read-only, as in a range loop.
+- A struct can hold a slice of itself, so a tree fits in an array: `struct Node { val: int, kids: [Node] }`.
+- Only `var` arrays become slices, because a slice can write. A `let` array can still be walked with `for x in` and
+  measured with `len`.
+- Slices have no `==` and can't be printed whole; compare or print their elements. Since arrays never move or go away,
+  a slice can't dangle.
+
+The [quicksort](examples/sort.kiln) example sorts one comparison per step, from a stack of jobs that each hold a slice of
+the bars still to sort; finishing a partition pushes the two slices on either side of the pivot.
+
 ### SIMD vectors
 
 ```rust
@@ -702,7 +747,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 206 tests: language semantics, structs, enums and match, methods, operators, inlining, SIMD, locals, source maps, sound, live edits and the State tab, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 231 tests: language semantics, structs, enums and match, slices, methods, operators, inlining, SIMD, locals, source maps, sound, live edits and the State tab, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -713,7 +758,7 @@ from the default branch (enable it under *Settings → Pages → Source: GitHub 
 ## Limits and ideas
 
 Kiln is deliberately small. There are no closures, generics, interfaces, heap allocation, string concatenation or
-modules; arrays are global and can't be passed around. The inliner only handles single-expression bodies, and SIMD has
+modules; arrays are global and fixed-size (slices can point into them, but there's nothing like a growable list). The inliner only handles single-expression bodies, and SIMD has
 no 64-bit integer lanes, so `f64x2` has no bit-casts. Enums can't be generic (there's no `Option<T>`), and a pattern
 can't look inside a field (`Circle(_, 0.0)`); use a guard instead. Locals are reused at statement granularity, not per
 instruction, and source maps are per statement too, not per expression. Live edits match state by name, so renaming a

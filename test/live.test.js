@@ -316,3 +316,91 @@ test('pokeState sets int, float and bool globals, and rejects anything else', as
   assert.equal(pokeState(inst, 'p', '1'), "p can't be edited here");
   assert.equal(pokeState(inst, 'nope', '1'), "nope can't be edited here");
 });
+
+test('slices keep pointing at the same elements of the array of that name, wherever it moved', async () => {
+  const v1 = `
+struct Node { val: int, kids: [Node] }
+var pool: [Node; 8];
+var nums: [int; 10];
+var view: [int];
+var empty: [int];
+var root: Node;
+var rows: [[int]; 3];
+fn main() {
+  for i in 0..10 { nums[i] = i * i; }
+  view = nums[2..6];
+  pool[0] = Node(1, pool[1..3]);
+  pool[1] = Node(2, pool[3..3]);
+  root = pool[0];
+  rows[0] = nums[0..2];
+  rows[1] = nums[5..];
+  rows[2] = nums;
+}
+fn frame(t: float) { view[0] += 1; }`;
+  // The arrays move: a new one comes first, and nums grows.
+  const v2 = `
+struct Node { val: int, kids: [Node] }
+var extra: [float; 3];
+var nums: [int; 12];
+var pool: [Node; 8];
+var view: [int];
+var empty: [int];
+var root: Node;
+var rows: [[int]; 3];
+fn frame(t: float) {
+  var s = 0;
+  for x in view { s += x; }
+  print(len(view), s, view[0], len(root.kids), root.kids[0].val, len(rows[0]), len(rows[1]), len(rows[2]), len(empty));
+}`;
+  const { lines, report } = await swap(v1, v2, { frames: 2 });
+  // view is nums[2..6] = 4 + 2, 9, 16, 25
+  assert.deepEqual(lines, ['4 56 6 2 2 2 5 10 0']);
+  assert.deepEqual(report, { kept: ['view', 'empty', 'root', 'pool', 'rows'], partly: ['nums'], reset: [], added: ['extra'] });
+
+  // A slice the new array is too short for starts as declared (empty).
+  const a = await instantiate(build(v1), { print: () => {} });
+  a.main();
+  const b = await instantiate(build(v2.replace('[int; 12]', '[int; 5]')), { print: () => {} });
+  const r = transferState(a, b);
+  assert.deepEqual(r.reset, ['view']);
+  assert.deepEqual(r.partly, ['nums', 'rows']);
+  const state = Object.fromEntries(inspectState(b).map((e) => [e.name, e.value]));
+  assert.equal(state.view, '[]');
+  assert.equal(state.rows, '[nums[0..2], [], []]');
+  assert.equal(state.root, 'Node(1, pool[1..3])');
+});
+
+test("a slice keeps its place in an array whose element type changed, though the elements start as declared", async () => {
+  const v1 = 'var a = [1, 2, 3];\nvar s: [int];\nfn main() { s = a[1..]; }';
+  const v2 = 'var a = [1.0, 2.0, 3.0];\nvar s: [float];\nfn frame(t: float) { print(len(s)); }';
+  const x = await instantiate(build(v1), { print: () => {} });
+  x.main();
+  const lines = [];
+  const y = await instantiate(build(v2), { print: (l) => lines.push(l) });
+  const report = transferState(x, y);
+  assert.deepEqual([report.kept, report.reset], [['s'], ['a']]);
+  y.frame(0);
+  assert.deepEqual(lines, ['2']);
+});
+
+test('inspectState shows a slice as the part of the array it points at', async () => {
+  const src = `
+struct Bag { items: [int], n: int }
+var nums: [int; 10];
+var whole: [int];
+var part: [int];
+var none: [int];
+var bag: Bag;
+var rows: [[int]; 2];
+fn main() {
+  whole = nums;
+  part = nums[3..7];
+  bag = Bag(nums[..2], 2);
+  rows[1] = part[1..];
+}`;
+  const inst = await instantiate(build(src), { print: () => {} });
+  inst.main();
+  const rows = inspectState(inst).map(({ name, type, value }) => `${name}: ${type} = ${value}`);
+  assert.deepEqual(rows.slice(0, 4), ['whole: [int] = nums[0..10]', 'part: [int] = nums[3..7]', 'none: [int] = []', 'bag: Bag = Bag(nums[0..2], 2)']);
+  assert.ok(rows.includes('rows: [[int]; 2] = [[], nums[4..7]]'), rows.join('\n'));
+});
