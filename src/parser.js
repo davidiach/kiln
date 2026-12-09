@@ -474,7 +474,7 @@ class Parser {
     if (this.is('if')) return this.ifStmt();
     if (this.is('while')) {
       this.next();
-      if (this.is('let')) return this.whileLet(t);
+      if (this.letAhead()) return this.whileLet(t);
       const cond = this.condition('while');
       const body = this.block();
       return { kind: 'While', cond, body, span: t };
@@ -775,9 +775,9 @@ class Parser {
   }
 
   /** A temporary for taking a tuple apart. Its name can't clash: '#' can't be part of a name you write. */
-  temp() {
+  temp(what = 'tuple') {
     this.temps = (this.temps ?? 0) + 1;
-    return `tuple#${this.temps}`;
+    return `${what}#${this.temps}`;
   }
 
   /** (a, _, (b, c)): the names a tuple is taken apart into. */
@@ -929,7 +929,7 @@ class Parser {
 
   ifStmt() {
     const t = this.next();
-    if (this.is('let')) return this.ifLet(t);
+    if (this.letAhead()) return this.ifLet(t);
     const cond = this.condition('if');
     const then = this.block();
     return { kind: 'If', cond, then, else: this.elseBranch(), span: t };
@@ -947,36 +947,129 @@ class Parser {
     throw this.error(`expected '{' or 'if' after 'else', found ${this.describe(this.peek())}`);
   }
 
-  /** The pattern and value of 'if let' and 'while let'. */
-  letCondition(what) {
-    const kw = this.next(); // let
-    const pattern = this.alternatives();
-    if (!this.is('=')) {
-      throw this.error(`expected '=' after the pattern in '${what}', found ${this.describe(this.peek())}`, this.peek(), `it looks like ${what} Some(x) = value { ... }`);
+  /** Is there a 'let' in the condition ahead, before its '{'? Then it's 'if let' or 'while let', maybe chained with &&. */
+  letAhead() {
+    let depth = 0;
+    for (let i = this.p; i < this.tokens.length; i++) {
+      const t = this.tokens[i];
+      if (t.kind === 'eof') return false;
+      if (t.kind === 'keyword' && t.text === 'let') return depth === 0;
+      if (t.kind !== 'punct') continue;
+      if (t.text === '(' || t.text === '[') depth++;
+      else if (t.text === ')' || t.text === ']') depth--;
+      else if (depth <= 0 && (t.text === '{' || t.text === ';')) return false;
     }
-    this.next();
-    return { kw, pattern, value: this.condition(what) };
+    return false;
   }
 
-  /** if let P = value { A } else { B }  is  match value { P => { A }, _ => { B } } */
+  /**
+   * The condition of 'if let' or 'while let': lets and bool conditions joined by &&,
+   * like  let Some(x) = o && x > 3 && let Some(y) = at(x). A bool condition after
+   * a let joins that let's guard, so each comes back as { kw, pattern, value, guard }
+   * or, before the first let, { cond }.
+   */
+  letChain(what) {
+    const AND = BINARY_PREC['&&'];
+    const groups = [];
+    let and = null;
+    for (;;) {
+      if (this.is('let')) {
+        const kw = this.next();
+        const pattern = this.alternatives();
+        if (!this.is('=')) {
+          throw this.error(`expected '=' after the pattern in '${what}', found ${this.describe(this.peek())}`, this.peek(), `it looks like ${what} Some(x) = value { ... }`);
+        }
+        this.next();
+        groups.push({ kw, pattern, value: this.binary(AND + 1), guard: null });
+      } else {
+        const cond = this.binary(AND + 1);
+        const g = groups.at(-1);
+        if (g?.pattern) g.guard = g.guard ? { kind: 'Binary', op: '&&', left: g.guard, right: cond, span: join(g.guard.span, cond.span), opSpan: and } : cond;
+        else groups.push({ cond });
+      }
+      if (!this.is('&&')) break;
+      and = this.next();
+    }
+    if (this.is('||')) {
+      throw this.error(`'||' can't join a condition that has 'let' in it`, this.peek(), `put the '||' part in parentheses, or use a nested ${what.split(' ')[0]}`);
+    }
+    if (this.is('=')) throw this.error(`expected '{' after the ${what} condition, found '='`, this.peek(), "use '==' to compare values");
+    if (!this.is('{')) throw this.error(`expected '{' after the ${what} condition, found ${this.describe(this.peek())}`);
+    return groups;
+  }
+
+  /**
+   * The groups of a chain, nested from the outside in around `inner`: an 'if' for
+   * a bool condition and a match for a let. Where one fails, `fail()` runs (a
+   * block, or null for nothing).
+   */
+  nestChain(groups, inner, fail, sugar, t) {
+    let body = inner;
+    for (let i = groups.length - 1; i >= 0; i--) {
+      const g = groups[i];
+      const block = body.kind === 'Block' ? body : { kind: 'Block', body: [body], span: t, endSpan: inner.endSpan };
+      if (g.pattern) {
+        const otherwise = fail() ?? { kind: 'Block', body: [], span: inner.endSpan, endSpan: inner.endSpan };
+        const arms = [{ patterns: [g.pattern], guard: g.guard, body: block, span: g.pattern.span, arrowSpan: g.kw }, fallbackArm(otherwise, inner.endSpan)];
+        body = { kind: 'Match', scrutinee: g.value, arms, isStmt: true, sugar, chained: groups.length > 1, span: t, endSpan: inner.endSpan };
+      } else {
+        body = { kind: 'If', cond: g.cond, then: block, else: fail(), span: t };
+      }
+    }
+    return body;
+  }
+
+  /**
+   * if let P = value { A } else { B }  is  match value { P => { A }, _ => { B } }, and
+   * if let P = value && c { A } else { B }  is  match value { P if c => { A }, _ => { B } }.
+   * Longer chains nest. With an else, they nest inside a flag that says whether A ran,
+   * so B is written once (and doesn't see the names the patterns bind).
+   */
   ifLet(t) {
-    const { kw, pattern, value } = this.letCondition('if let');
+    const groups = this.letChain('if let');
     const then = this.block();
     const otherwise = this.elseBranch();
-    const arms = [
-      { patterns: [pattern], guard: null, body: then, span: pattern.span, arrowSpan: kw },
-      fallbackArm(otherwise ?? { kind: 'Block', body: [], span: then.endSpan, endSpan: then.endSpan }, then.endSpan),
-    ];
-    return { kind: 'Match', scrutinee: value, arms, isStmt: true, sugar: 'if let', span: t, endSpan: (otherwise ?? then).endSpan };
+    const last = (otherwise ?? then).endSpan ?? then.endSpan;
+    if (groups.length === 1) {
+      const [{ kw, pattern, value, guard }] = groups;
+      const arms = [
+        { patterns: [pattern], guard, body: then, span: pattern.span, arrowSpan: kw },
+        fallbackArm(otherwise ?? { kind: 'Block', body: [], span: then.endSpan, endSpan: then.endSpan }, then.endSpan),
+      ];
+      return { kind: 'Match', scrutinee: value, arms, isStmt: true, sugar: 'if let', span: t, endSpan: last };
+    }
+    if (!otherwise) return this.nestChain(groups, then, () => null, 'if let', t);
+    const flag = this.temp('if');
+    const ident = () => ({ kind: 'Ident', name: flag, span: t });
+    const ran = { kind: 'Assign', target: ident(), op: '=', value: { kind: 'Bool', value: true, span: t }, span: t };
+    const chain = this.nestChain(groups, { kind: 'Block', body: [ran, then], span: then.span, endSpan: then.endSpan }, () => null, 'if let', t);
+    const orElse = otherwise.kind === 'Block' ? otherwise : { kind: 'Block', body: [otherwise], span: t, endSpan: last };
+    return {
+      kind: 'Block',
+      body: [
+        { kind: 'Let', mutable: true, name: flag, type: null, init: { kind: 'Bool', value: false, span: t }, span: t },
+        chain,
+        { kind: 'If', cond: { kind: 'Unary', op: '!', operand: ident(), span: t }, then: orElse, else: null, span: t },
+      ],
+      span: t,
+      endSpan: last,
+      ifChain: { then, else: otherwise }, // returns if both do
+    };
   }
 
-  /** while let P = value { A }  is  while true { match value { P => { A }, _ => break } } */
+  /** while let P = value { A }  is  while true { match value { P => { A }, _ => break } }, and chains nest the same way. */
   whileLet(t) {
-    const { kw, pattern, value } = this.letCondition('while let');
+    const groups = this.letChain('while let');
     const body = this.block();
-    const stop = { kind: 'Block', body: [{ kind: 'Break', span: kw }], span: kw, endSpan: kw };
-    const arms = [{ patterns: [pattern], guard: null, body, span: pattern.span, arrowSpan: kw }, fallbackArm(stop, kw)];
-    const m = { kind: 'Match', scrutinee: value, arms, isStmt: true, sugar: 'while let', span: t, endSpan: body.endSpan };
+    const stop = () => ({ kind: 'Block', body: [{ kind: 'Break', span: groups[0].kw ?? t }], span: t, endSpan: t });
+    let m;
+    if (groups.length === 1) {
+      const [{ kw, pattern, value, guard }] = groups;
+      const arms = [{ patterns: [pattern], guard, body, span: pattern.span, arrowSpan: kw }, fallbackArm({ ...stop(), span: kw, endSpan: kw }, kw)];
+      m = { kind: 'Match', scrutinee: value, arms, isStmt: true, sugar: 'while let', span: t, endSpan: body.endSpan };
+    } else {
+      m = this.nestChain(groups, body, stop, 'while let', t);
+    }
     return { kind: 'While', cond: { kind: 'Bool', value: true, span: t }, body: { kind: 'Block', body: [m], span: body.span, endSpan: body.endSpan }, span: t };
   }
 

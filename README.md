@@ -859,11 +859,20 @@ fn blocked(c: Cell) -> bool {
 
 let Vec2(x, y) = v;              // a pattern that always matches needs no else
 for (name, score) in table { }   // and loops take tuples apart
+
+// lets and conditions chain with &&: each part can use the names before it
+if let Some(c) = food && let Some(i) = find(body, c) && i > 0 { print("food under the body at", i); }
+while let Some(d) = turns.pop_front() && d != heading { heading = d; }
 ```
 
 - **They are matches.** `if let P = v { A } else { B }` is `match v { P => { A }, _ => { B } }`, and `while let` is a
   `while true` around a match whose other arm is `break`. So any pattern works, including nested ones, ranges and
   `|`, and they compile to the same code as the match would.
+- **Chains are matches too.** A condition after a `let` is that arm's guard, so `if let Some(x) = o && x > 3 { A }
+  else { B }` is `match o { Some(x) if x > 3 => { A }, _ => { B } }`. More lets nest one match in another. With an
+  `else`, a hidden flag records whether `A` ran, so `B` is compiled once and only sees the names from outside the
+  chain, never the pattern's. A condition can also come first (`if ready && let Some(x) = o`). `||` can't join a
+  chain, since then it's unclear which names exist; put that part in parentheses.
 - **`let ... else`** binds the pattern's names for the rest of the block. Its `else` must leave with `return`,
   `break` or `continue`, since the code after it needs those names. Without `else` the pattern must always match,
   like a struct's (`let Vec2(x, y) = v;`); otherwise the error says which values it misses.
@@ -1236,7 +1245,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 373 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 376 tests: language semantics, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -1250,8 +1259,7 @@ Kiln is deliberately small. There are no closures (function values are top-level
 interfaces (generics can't say what their types must support), heap allocation, string concatenation or modules;
 arrays are global and fixed-size (slices can point into them, but there's nothing like a growable list). The inliner
 only handles single-expression bodies, and SIMD has no 64-bit integer lanes, so `f64x2` has no bit-casts. Floats
-can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. `if let` can't be chained with other
-conditions (`if let Some(x) = o && x > 3`); nest an `if` inside instead. A generic function's body is only checked
+can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. A generic function's body is only checked
 once something uses it. Tuples have no methods or operator methods of their own (write a struct for that), and
 `+=` can't assign to a tuple of places. Locals are reused at statement granularity, not per
 instruction, and source maps are per statement too, not per expression. Live edits match state by name, so renaming a

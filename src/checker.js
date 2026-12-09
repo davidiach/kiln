@@ -2959,6 +2959,7 @@ class Checker {
    */
   alwaysMatches(node, arm) {
     if (!arm.fallback) return false;
+    if (node.chained) return true; // in a chain, a let that always matches can name things for the rest
     const [msg, hint] = {
       'if let': ["this pattern always matches, so 'if let' isn't needed", "take the value apart with 'let' instead"],
       'while let': ["this pattern always matches, so this 'while let' never stops", "loop with 'while true', and stop with 'break'"],
@@ -3672,6 +3673,7 @@ export function alwaysLeaves(s) {
     case 'Continue':
       return true;
     case 'Block':
+      if (s.ifChain) return !!s.ifChain.else && alwaysLeaves(s.ifChain.then) && alwaysLeaves(s.ifChain.else);
       return s.body.some(alwaysLeaves);
     case 'If':
       return !!s.else && alwaysLeaves(s.then) && alwaysLeaves(s.else);
@@ -3687,6 +3689,8 @@ export function returns(s) {
     case 'Return':
       return true;
     case 'Block':
+      // if let ... && ... { A } else { B }: through a flag, so it returns when A and B do
+      if (s.ifChain) return !!s.ifChain.else && returns(s.ifChain.then) && returns(s.ifChain.else);
       return s.body.some(returns);
     case 'If':
       return !!s.else && returns(s.then) && returns(s.else);

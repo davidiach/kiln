@@ -170,3 +170,63 @@ test('mistakes with patterns outside match get clear errors', () => {
   assert.equal(errorsIn('let Some(x) = 5 else { return; }; print(x);', lib).length, 1);
   assert.equal(errorsIn('match 5 { Some(x) => print(x), _ => {} }', lib).length, 1);
 });
+
+test('let chains: lets and conditions joined by && in if let and while let', async () => {
+  const src = `${lib}
+fn pick(a: Option<int>, b: Option<int>) -> int {
+  // both must match, then the condition must hold; else runs if anything fails
+  if let Some(x) = a && let Some(y) = b && x < y { return x + y; } else { return -1; }
+}
+fn grade(k: int) -> int {
+  if let Some(h) = half(k) && h > 10 { return 2; } else if let Some(h) = half(k) && h > 2 { return 1; } else { return 0; }
+}
+fn main() {
+  if let Some(h) = half(10) && h > 3 { print("big half", h); }
+  if let Some(h) = half(4) && h > 3 { print("never"); } else { print("small half"); }
+  print(pick(Option.Some(1), Option.Some(2)), pick(Option.Some(3), Option.Some(2)), pick(Option.None, Option.Some(2)), pick(Option.Some(1), Option.None));
+  print(grade(40), grade(8), grade(2), grade(3));
+  // a condition can come first, and a let that always matches can name things for the rest
+  let on = true;
+  if on && let Some(h) = half(6) { print("on", h); }
+  let p = (2, 5);
+  if let (a, b) = p && a < b { print("ordered", a, b); }
+  // the else doesn't see the names the patterns bind: x here is the outer one
+  let x = 100;
+  if let Some(x) = half(8) && x > 10 { print(x); } else { print("outer", x); }
+  push(9); push(0); push(4); push(2);
+  var sum = 0;
+  while let Some(v) = pop() && v > 0 { sum += v; }
+  print("sum", sum, "left", n);
+  var turns = 0;
+  while turns < 2 && let Some(v) = pop() { turns += 1; print("popped", v); }
+}`;
+  assert.deepEqual(await run(src), ['big half 5', 'small half', '3 -1 -1 -1', '2 1 0 0', 'on 3', 'ordered 2 5', 'outer 100', 'sum 6 left 1', 'popped 9']);
+});
+
+test('a let chain with a condition is a match with a guard', () => {
+  const code = (src) => {
+    const r = compile(lib + src);
+    assert.ok(r.ok, r.errors?.map((e) => e.message).join('\n'));
+    const w = r.wat.slice(r.wat.indexOf('(func $f'));
+    return w.slice(0, w.indexOf('\n  (func', 5)).split('\n').map((l) => l.replace(/;;.*/, '').trim())
+      .filter((l) => l && !l.startsWith('(local ') && l !== 'unreachable').map((l) => l.replace(/^(local\.\w+) \S+/, '$1 L'));
+  };
+  assert.deepEqual(code('export fn f(k: int) -> int { var s = 0; if let Some(h) = half(k) && h > 2 { s = h; } else { s = -1; } return s; }'),
+    code('export fn f(k: int) -> int { var s = 0; match half(k) { Some(h) if h > 2 => { s = h; } _ => { s = -1; } } return s; }'));
+  // a longer chain with an else returns when both branches do
+  assert.ok(compile(`${lib} fn f(a: Option<int>) -> int { if let Some(x) = a && let Some(y) = half(x) { return y; } else { return 0; } } fn main() { print(f(Option.Some(4))); }`).ok);
+  has(errors(`${lib} fn f(a: Option<int>) -> int { if let Some(x) = a && let Some(y) = half(x) { return y; } } fn main() { }`), /doesn't return a value on every path|must return/);
+});
+
+test('let chain mistakes', () => {
+  has(errorsIn('if let Some(x) = half(2) || true { print(x); }', lib), /'\|\|' can't join a condition that has 'let' in it/);
+  has(errorsIn('if let Some(x) = half(2) && x > 0 { } else { print(x); }', lib), /unknown name 'x'/);
+  has(errorsIn('if let Some(x) = half(2) && x { }', lib), /guard must be a bool|condition must be a bool/);
+  // the names the chain binds have tips, and the hidden flag has none
+  const src = `${lib} fn main() { if let Some(x) = half(4) && let Some(y) = half(x) && y > 0 { print(x + y); } else { print(0); } }`;
+  const r = compile(src, { hovers: true });
+  assert.ok(r.ok);
+  const tips = r.hovers.filter((h) => h.start > src.indexOf('fn main') && src.slice(h.start, h.end) === 'y').map((h) => h.text);
+  assert.ok(tips.length >= 3 && tips.every((t) => t === 'let y: int'), tips.join(', '));
+  assert.ok(!r.hovers.some((h) => /#/.test(h.text)));
+});
