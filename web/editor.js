@@ -56,8 +56,9 @@ export function createEditor(root, { onChange, onRun, onRename }) {
   }
 
   function sync() {
-    pre.scrollTop = ta.scrollTop;
-    pre.scrollLeft = ta.scrollLeft;
+    // moved rather than scrolled: the textarea has scrollbars and the pre doesn't, so the pre
+    // can't always scroll as far, and the colors would drift from the text near the right edge
+    code.style.transform = `translate(${-ta.scrollLeft}px, ${-ta.scrollTop}px)`;
     gutter.style.transform = `translateY(${-ta.scrollTop}px)`;
   }
 
