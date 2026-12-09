@@ -21,6 +21,8 @@ const now = () => (typeof performance !== 'undefined' ? performance.now() : Date
 /**
  * options.inline (default true): expand calls to small single-expression
  * functions, methods and operators at the call site.
+ * options.elideChecks (default true): leave out bounds and division checks that
+ * a range analysis proves can't fail (see ranges.js).
  * options.filename: the program's name in the source map (default program.kiln).
  * options.exportState: export the program's globals and describe its state in
  * the result's `state`, so a new version can take over a running one (see

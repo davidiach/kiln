@@ -526,7 +526,8 @@ fn main() {
   global slice starts out empty.
 - Reading or writing `xs[i]` is bounds-checked, and so is slicing:
   `can't slice 2..9 out of 'xs', which has 5 elements (line 12)`. Constant bounds on an array are checked when you
-  compile, so `heights[100..200]` is just two constants.
+  compile, so `heights[100..200]` is just two constants, and `for i in 0..len(xs) { xs[i] }` needs no check at all
+  (see [How it works](#how-it-works)).
 - `for x in xs` evaluates `xs` once and reads each element when it gets to it, so it sees writes to elements ahead of
   it. A slice in a local variable is walked in place. `x` is read-only, as in a range loop.
 - A struct can hold a slice of itself, so a tree fits in an array: `struct Node { val: int, kids: [Node] }`.
@@ -800,6 +801,16 @@ A few details I enjoyed:
 - **Function values are table positions.** A function named as a value gets a slot in the module's one `funcref`
   table, which the element section fills from position 1. Calls through a value check for 0 and then use
   `call_indirect`, whose type the checker has already guaranteed, so the engine's signature check never fails.
+- **Most bounds checks prove themselves away.** Codegen tracks a range for every `int` it can: loop variables, `let`s,
+  `x & 63`, `n % W`, `y * W + x`, `min`/`max`/`clamp`/`abs`, the result of a small function, and whatever an `if`, a
+  `&&` or an early `return` has ruled out. When an index's range fits the array, or stays below `len(xs)` for a slice
+  that nothing reassigns in between, the check is left out and the WebAssembly tab says why
+  (`;; always in bounds: the index is in 0..=63`). A divisor whose range leaves out zero loses its check too. Anything
+  that could overflow counts as unknown, so the analysis never has to reason about wrap-around. Across the examples
+  this removes 149 of 214 checks and 5% of the bytes, and frames run 3-30% faster (sort, the sequencer and the synth
+  gain most; pixel-bound ones like `landscape` barely move). `compile(src, { elideChecks: false })` keeps every check;
+  the tests run each example both ways and compare pixels and output, and do the same for 120 random programs full of
+  masked, guarded and out-of-range indices.
 - **Traps know where they came from.** Bounds and division checks call an imported `__trap(site, value)`; the site
   indexes a table the compiler emits, so the runtime can say *which* array, *what* index and *which line*.
 - **Source maps.** Codegen records the Kiln statement behind every instruction. Inlined code keeps the line of the
@@ -844,7 +855,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 261 tests: language semantics, structs, enums and match, slices, function values, methods, operators, inlining, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 271 tests: language semantics, structs, enums and match, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```

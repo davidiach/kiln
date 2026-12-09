@@ -14,6 +14,7 @@ import { ByteWriter, OPS, SECTION, I32, F64, VOID_BLOCK, valType, valTypeName, f
 import { IMPORTS } from './builtins.js';
 import { isStruct, isEnum, isSlice, isAggregate, leafTypes, numericKind, sizeOf, alignOf, isVector, isMask, laneType, laneCount, shapeOf, fnTypeName } from './types.js';
 import { printImport, laneValue, returns } from './checker.js';
+import { rangeOf, narrow, intersect, inBounds, inLen, TOP } from './ranges.js';
 
 const textEncoder = new TextEncoder();
 
@@ -78,6 +79,21 @@ function assignsTo(node, sym) {
   if (node.kind === 'Assign' && rootSym(node.target) === sym) return true;
   if (node.kind === 'MethodCall' && node.method?.selfMode === 'var' && rootSym(node.receiver) === sym) return true;
   return CHILDREN.some((k) => assignsTo(node[k], sym));
+}
+
+/** Does running `s` always leave the enclosing block (return, break or continue)? */
+function exits(s) {
+  switch (s.kind) {
+    case 'Return':
+    case 'Break':
+    case 'Continue':
+      return true;
+    case 'Block':
+      return s.body.some(exits);
+    case 'If':
+      return !!s.else && exits(s.then) && exits(s.else);
+  }
+  return returns(s);
 }
 
 /** A match on ints whose values span more than this many uses tests instead of a jump table. */
@@ -157,6 +173,7 @@ class Generator {
   constructor(ck, sources, options = {}) {
     this.ck = ck;
     this.inline = options.inline !== false;
+    this.elideChecks = options.elideChecks !== false;
     this.exportState = !!options.exportState;
     this.profile = !!options.profile;
     this.profileSites = [];
@@ -698,6 +715,9 @@ class FnGen {
     this.inlineStack = [];
     this.called = new Set(); // functions this body actually calls
     this.inlinedNodes = 0;
+    // What's known about int locals where code is being emitted: symbol ->
+    // range (see ranges.js), so index checks that can't fail are left out.
+    this.facts = new Map();
     // For the source map: [offset in this.code, position] whenever the
     // position changes. `span` is the statement being compiled (or, inside
     // an inlined call, the inlined function's return statement).
@@ -1211,8 +1231,14 @@ class FnGen {
     list.forEach((s, j) => {
       for (const sym of localsIn(s)) lastUse.set(sym, j);
     });
+    const restore = [];
     list.forEach((s, j) => {
       this.stmt(s);
+      // if i < 0 || i >= N { return; } : the rest of the block knows i is in 0..N-1
+      if (s.kind === 'If' && !s.else && exits(s.then) && s.cond.constValue === undefined) {
+        const rest = list.slice(j + 1);
+        restore.push(this.addFacts(narrow(s.cond, false, this.facts, (x) => !x.mutable || !assignsTo(rest, x))));
+      }
       for (let k = this.declared.length - 1; k >= mark; k--) {
         const sym = this.declared[k];
         if ((lastUse.get(sym) ?? -1) <= j) {
@@ -1221,7 +1247,33 @@ class FnGen {
         }
       }
     });
+    for (let k = restore.length - 1; k >= 0; k--) restore[k]();
     this.endScope(mark);
+  }
+
+  /** Add what's known about some locals ([sym, range] pairs); returns a function that takes it back. */
+  addFacts(pairs) {
+    const saved = pairs.map(([sym]) => [sym, this.facts.get(sym)]);
+    for (const [sym, r] of pairs) this.facts.set(sym, intersect(this.facts.get(sym), r));
+    return () => {
+      for (let k = saved.length - 1; k >= 0; k--) {
+        const [sym, r] = saved[k];
+        if (r) this.facts.set(sym, r);
+        else this.facts.delete(sym);
+      }
+    };
+  }
+
+  /** Emit with what `cond` being `truth` says about locals that `code` doesn't change. */
+  narrowed(cond, truth, code, emit) {
+    const undo = this.addFacts(narrow(cond, truth, this.facts, (x) => !x.mutable || !assignsTo(code, x)));
+    emit();
+    undo();
+  }
+
+  /** The range of an int expression here, if it can tell index checks apart: null when checks can't be left out. */
+  range(e) {
+    return this.gen.elideChecks ? rangeOf(e, this.facts) : TOP;
   }
 
   stmt(s) {
@@ -1288,6 +1340,12 @@ class FnGen {
         // Declared after the initializer, so it can reuse that expression's temporaries.
         const idx = this.declare(s.sym);
         for (let i = idx.length - 1; i >= 0; i--) this.emit('local.set', idx[i]);
+        if (!s.sym.mutable && s.init && type === 'int') {
+          // a let never changes, so its value stays in its initializer's range
+          const r = { ...this.range(s.init) }; // a copy: ranges can be shared
+          if (r.len?.sym.mutable) delete r.len;
+          if (r.lo > -2147483648 || r.hi < 2147483647 || r.len) this.facts.set(s.sym, r);
+        }
         return;
       }
       case 'Assign':
@@ -1301,11 +1359,10 @@ class FnGen {
         }
         this.expr(s.cond);
         this.open('if', VOID_BLOCK);
-        this.block(s.then);
+        this.narrowed(s.cond, true, s.then, () => this.block(s.then));
         if (s.else) {
           this.emit('else');
-          if (s.else.kind === 'If') this.stmt(s.else);
-          else this.block(s.else);
+          this.narrowed(s.cond, false, s.else, () => (s.else.kind === 'If' ? this.stmt(s.else) : this.block(s.else)));
         }
         this.close();
         return;
@@ -1332,6 +1389,14 @@ class FnGen {
       case 'For': {
         const mark = this.declared.length;
         const endConst = s.end.constValue;
+        // start <= i < end, where both are what they were when the loop began
+        const rs = this.range(s.start);
+        const re = this.range(s.end);
+        const len = re.len && (!re.len.sym.mutable || !assignsTo(s.body, re.len.sym)) ? { sym: re.len.sym, off: re.len.off - (s.inclusive ? 0 : 1) } : null;
+        // an inclusive loop up to the largest int wraps around instead of stopping
+        const iFact = { lo: s.inclusive && re.hi === 2147483647 ? -2147483648 : rs.lo, hi: s.inclusive ? re.hi : re.hi - 1 };
+        if (len) iFact.len = len;
+        if (iFact.lo <= iFact.hi) this.facts.set(s.sym, iFact);
         this.expr(s.start);
         const [i] = this.declare(s.sym);
         this.emit('local.set', i);
@@ -1775,6 +1840,15 @@ class FnGen {
   /** Push the address of element e.index of the slice e.target, after checking the index. */
   sliceElement(e) {
     const sl = this.sliceLocals(e.target);
+    if (e.target.kind === 'Ident' && e.target.sym?.kind === 'local' && inLen(this.range(e.index), e.target.sym)) {
+      this.comment(`always in bounds: ${e.target.name}[...] is below len(${e.target.name})`);
+      this.emit('local.get', sl.ptr);
+      this.expr(e.index);
+      this.scale(sizeOf(e.type));
+      this.emit('i32.add');
+      this.release(...sl.temps);
+      return;
+    }
     const idx = this.temp('int');
     this.expr(e.index);
     this.emit('local.tee', idx);
@@ -1853,6 +1927,13 @@ class FnGen {
     const c = e.index.constValue;
     if (c !== undefined && c >= 0 && c < arr.size) {
       this.emit('i32.const', c * size);
+      return;
+    }
+    const r = this.range(e.index);
+    if (inBounds(r, arr.size)) {
+      this.comment(`always in bounds: the index is in ${r.lo}..=${r.hi}`);
+      this.expr(e.index);
+      this.scale(size);
       return;
     }
     const idx = this.temp('int');
@@ -1935,7 +2016,7 @@ class FnGen {
         if (e.op === '&&') {
           this.expr(e.left);
           this.open('if', I32);
-          this.expr(e.right);
+          this.narrowed(e.left, true, e.right, () => this.expr(e.right));
           this.emit('else');
           this.emit('i32.const', 0);
           this.close();
@@ -1946,7 +2027,7 @@ class FnGen {
           this.open('if', I32);
           this.emit('i32.const', 1);
           this.emit('else');
-          this.expr(e.right);
+          this.narrowed(e.left, false, e.right, () => this.expr(e.right));
           this.close();
           return;
         }
@@ -1981,9 +2062,9 @@ class FnGen {
       case 'Ternary':
         this.expr(e.cond);
         this.open('if', this.blockType(e.type));
-        this.expr(e.then);
+        this.narrowed(e.cond, true, e.then, () => this.expr(e.then));
         this.emit('else');
-        this.expr(e.else);
+        this.narrowed(e.cond, false, e.else, () => this.expr(e.else));
         this.close();
         return;
       case 'Call':
@@ -2022,6 +2103,14 @@ class FnGen {
             this.load(e.sym.elem, e.sym.addr);
           }
         } else {
+          if (e.target.kind === 'Ident' && e.target.sym?.kind === 'local' && inLen(this.range(e.index), e.target.sym)) {
+            this.comment(`always in bounds: below len(${e.target.name})`);
+            this.expr(e.target);
+            this.expr(e.index);
+            this.emit('i32.add');
+            this.emit('i32.load8_u', 0, 4);
+            return;
+          }
           const s = this.temp('int');
           const i = this.temp('int');
           this.expr(e.target);
@@ -2059,10 +2148,12 @@ class FnGen {
    * Call `sym` with arguments already held in locals (one materialize() result
    * per parameter): inline its body if possible, otherwise push and call.
    */
-  callWith(sym, args) {
+  callWith(sym, args, ranges = null) {
     if (this.inlineable(sym)) {
       const map = new Map();
       sym.paramSyms.forEach((p, i) => map.set(p, args[i].locals));
+      // the inlined body knows its int parameters' ranges from the arguments
+      const undo = this.addFacts(ranges ? sym.paramSyms.map((p, i) => [p, ranges[i]]).filter(([p, r]) => p.type === 'int' && r !== TOP).map(([p, r]) => [p, { lo: r.lo, hi: r.hi }]) : []);
       const saved = this.inlineMap;
       this.inlineMap = map;
       this.inlineStack.push(sym);
@@ -2078,6 +2169,7 @@ class FnGen {
         this.count(this.site);
       }
       this.expr(ret.value);
+      undo();
       this.span = outer;
       this.site = outerSite;
       this.inlineStack.pop();
@@ -2096,7 +2188,8 @@ class FnGen {
       this.emit('call', sym);
       return;
     }
-    this.callWith(sym, exprs.map((a, i) => this.materialize(a, exprs.slice(i + 1))));
+    const ranges = exprs.map((a) => (a.type === 'int' ? this.range(a) : TOP));
+    this.callWith(sym, exprs.map((a, i) => this.materialize(a, exprs.slice(i + 1))), ranges);
   }
 
   /** A call to an operator defined in an impl, possibly derived (swapped and/or negated). */
@@ -2228,7 +2321,10 @@ class FnGen {
       this.emit('f64.' + F[op]);
       return;
     }
-    if ((op === '/' || op === '%') && node.checkZero) {
+    // a divisor whose range leaves out 0 needs no check (x % n inside if n > 0 { ... })
+    const divisor = node.kind === 'Binary' ? node.right : node.kind === 'Assign' ? node.value : null;
+    const dr = node.checkZero && divisor && divisor.type === 'int' ? this.range(divisor) : null;
+    if ((op === '/' || op === '%') && node.checkZero && !(dr && (dr.lo > 0 || dr.hi < 0))) {
       const d = this.temp('int');
       this.emit('local.tee', d);
       this.emit('i32.eqz');
