@@ -9,7 +9,7 @@ const START_LIMIT_MS = 10000;
 const FRAME_LIMIT_MS = 3000;
 
 export class Runner {
-  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState }) {
+  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState, onSwap }) {
     this.audio = audio;
     this.canvas = canvas;
     this.width = width;
@@ -20,6 +20,7 @@ export class Runner {
     this.onPrint = onPrint;
     this.onError = onError;
     this.onState = onState;
+    this.onSwap = onSwap;
     // `clicked` and `tapped` latch presses until a frame has seen them, so a
     // click or key tap shorter than one frame still reaches the program.
     this.input = { mouseX: width / 2, mouseY: height / 2, mouseDown: false, clicked: false, keys: new Set(), tapped: new Set() };
@@ -51,10 +52,7 @@ export class Runner {
     this.audio?.reset();
     this.stats = { startedAt: performance.now(), sounds: 0, maxSounds: 0 };
     if (resetTime) this.t0 = performance.now();
-    // The running binary carries its source map, so devtools can show and
-    // step through the Kiln source; positions let runtime errors name a line.
-    const binary = compiled.sourceMap ? withSourceMapURL(compiled.binary, sourceMapDataURL(compiled.sourceMap)) : compiled.binary;
-    this.program = { binary, traps: compiled.traps, positions: compiled.positions, width: compiled.width, height: compiled.height };
+    this.program = this.programOf(compiled);
     this.hasFrame = false;
     this.ready = false;
     this.worker = this.spawn();
@@ -62,6 +60,26 @@ export class Runner {
     this.hasAudio = false;
     this.sampleRate = this.audio?.sampleRate ?? 48000;
     this.send({ type: 'start', t: this.now(), program: this.program, input: this.inputMessage(), sampleRate: this.sampleRate }, START_LIMIT_MS);
+  }
+
+  /**
+   * Live reload: hand a new version of the program to the one that is
+   * running, which keeps its state (see transferState in runtime.js) and
+   * goes on with the next frame instead of starting over. Returns false when
+   * there is nothing running to take it over: start() it instead.
+   */
+  swap(compiled) {
+    if (!this.worker || !this.ready || this.state !== 'running' || !compiled.state || !this.program.state) return false;
+    this.pendingSwap = this.programOf(compiled);
+    return true;
+  }
+
+  /** What the worker needs of a compile() result. */
+  programOf(compiled) {
+    // The running binary carries its source map, so devtools can show and
+    // step through the Kiln source; positions let runtime errors name a line.
+    const binary = compiled.sourceMap ? withSourceMapURL(compiled.binary, sourceMapDataURL(compiled.sourceMap)) : compiled.binary;
+    return { binary, traps: compiled.traps, positions: compiled.positions, state: compiled.state, width: compiled.width, height: compiled.height };
   }
 
   stop() {
@@ -84,6 +102,7 @@ export class Runner {
     this.worker?.terminate();
     this.worker = null;
     this.busy = false;
+    this.pendingSwap = null;
   }
 
   spawn() {
@@ -148,6 +167,14 @@ export class Runner {
       if (!msg.hasScreen && !msg.hasFrame) this.clear();
       this.setState(msg.hasFrame || msg.hasAudio ? 'running' : 'done');
       if (!msg.hasFrame && !msg.hasAudio) this.kill();
+    } else if (msg.type === 'swapped') {
+      this.hasFrame = msg.hasFrame;
+      this.hasAudio = msg.hasAudio;
+      this.onSwap?.(msg.report);
+      if (!msg.hasFrame && !msg.hasAudio) {
+        this.kill();
+        this.setState('done');
+      }
     } else if (msg.type === 'frame') {
       this.frames++;
     } else if (msg.type === 'error') {
@@ -191,6 +218,11 @@ export class Runner {
         this.sampleRate = rate;
         this.worker.postMessage({ type: 'rate', rate });
       }
+    }
+    if (this.worker && this.ready && this.pendingSwap && !this.busy) {
+      this.program = this.pendingSwap;
+      this.pendingSwap = null;
+      this.send({ type: 'swap', t: this.now(), program: this.program, input: this.inputMessage() }, FRAME_LIMIT_MS);
     }
     if (this.worker && this.ready && (this.hasFrame || this.hasAudio) && !this.busy) {
       this.send({ type: 'frame', t: this.now(), input: this.inputMessage() }, FRAME_LIMIT_MS);

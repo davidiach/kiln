@@ -121,6 +121,8 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 #filename { font-family: var(--mono); color: var(--ink); font-weight: 500; }
 .live { margin-left: auto; display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .live input { accent-color: var(--cobalt); width: 16px; height: 16px; }
+.live.keep { margin-left: 0; }
+.live[hidden] { display: none; }
 .link { background: none; border: 0; color: var(--cobalt); cursor: pointer; padding: 0; font-size: 13px; }
 .link:hover { text-decoration: underline; }
 
@@ -327,6 +329,9 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .runstate.error::before { background: var(--err); }
 .runstate.busy::before { background: var(--ember); }
 .stats { font-variant-numeric: tabular-nums; }
+.swapnote { color: var(--cobalt); opacity: 0; transition: opacity 0.6s; cursor: help; }
+.swapnote:empty { display: none; }
+.swapnote.show { opacity: 1; transition: none; }
 .sound-btn {
   margin-left: auto;
   display: inline-flex;

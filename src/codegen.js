@@ -132,10 +132,29 @@ function exprSize(e) {
   return n;
 }
 
+/**
+ * A type as plain data, for transferState: a scalar or vector is its name; a
+ * struct or enum lists its leaf types and, for each field, the leaves that
+ * hold it.
+ */
+function describeType(t, memo) {
+  if (!isAggregate(t)) return t;
+  if (memo.has(t)) return memo.get(t);
+  const field = (f, leaves) => [f.name, describeType(f.type, memo), leaves];
+  const d = isStruct(t)
+    ? { struct: t.name, leaves: t.leafTypes, fields: t.fields.map((f, i) => field(f, range(t.fieldLeaf[i], leafTypes(f.type).length))) }
+    : { enum: t.name, leaves: t.leafTypes, variants: t.variants.map((v) => [v.name, v.fields.map((f, i) => field(f, v.fieldLeaves[i]))]) };
+  memo.set(t, d);
+  return d;
+}
+
+const range = (start, n) => Array.from({ length: n }, (_, i) => start + i);
+
 class Generator {
   constructor(ck, sources, options = {}) {
     this.ck = ck;
     this.inline = options.inline !== false;
+    this.exportState = !!options.exportState;
     this.sources = Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, v.split('\n')]));
     this.sourceText = sources;
     this.fileNames = { user: options.filename ?? 'program.kiln', prelude: 'prelude.kiln' };
@@ -175,7 +194,11 @@ class Generator {
       .map((name, index) => ({ name, index, ...IMPORTS[name] }));
     this.importByName = new Map(this.imports.map((i) => [i.name, i]));
     this.funcs.forEach((f, i) => (f.index = this.imports.length + i));
-    this.globals = ck.globals.filter((g) => usedGlobals.has(g));
+    // With exportState, the program's own globals and mutable arrays stay even
+    // when no code uses them, so their state survives an edit that stops
+    // using them for a while.
+    const kept = (x, used) => used.has(x) || (this.exportState && x.origin === 'user' && x.mutable !== false);
+    this.globals = ck.globals.filter((g) => kept(g, usedGlobals));
     let globalLeaves = 0;
     for (const g of this.globals) {
       g.index = globalLeaves;
@@ -187,7 +210,7 @@ class Generator {
     // zero-initialized str (a local without a value, a field of a fresh
     // struct, an element of a fresh array) is a valid empty string.
     // Arrays come next, then string literals.
-    this.arrays = ck.arrays.filter((a) => usedArrays.has(a));
+    this.arrays = ck.arrays.filter((a) => kept(a, usedArrays));
     this.strings.set('', 0);
     let addr = 8;
     const inits = [];
@@ -257,6 +280,8 @@ class Generator {
       exports.push({ name: '__screen', kind: 3, index: allGlobals.length });
       allGlobals.push({ name: '__screen', type: 'int', mutable: false, value: screen.addr });
     }
+
+    const state = this.exportState ? this.stateManifest(allGlobals, exports, bodies) : null;
 
     const memBytes = Math.max(this.dataEnd, 1);
     const pages = Math.max(1, Math.ceil(memBytes / 65536));
@@ -365,16 +390,95 @@ class Generator {
       positions,
       sourceMap: this.sourceMap(positions),
       traps: this.traps,
+      state,
       hasScreen: !!screen,
       stats: {
         bytes: binary.length,
-        functions: this.funcs.length,
-        stripped: ck.funcs.length - this.funcs.length,
+        functions: this.funcs.filter((f) => !f.synthetic).length,
+        stripped: ck.funcs.length - this.funcs.filter((f) => !f.synthetic).length,
         imports: this.imports.map((i) => i.name),
         memoryPages: pages,
         dataBytes: this.dataEnd,
       },
     };
+  }
+
+  /**
+   * With options.exportState: export every global and describe where the
+   * program keeps its state, so a host can carry it over to a new version of
+   * the program (see transferState in runtime.js). Mutable arrays are
+   * described by address; strings by the literal table, since a str value
+   * is the address of a literal. JS can't read a v128 global, so vector
+   * globals are copied through memory instead, by two generated functions:
+   * __save_v128(addr) stores them all at addr, 16 bytes each, and
+   * __load_v128(addr) loads them back.
+   */
+  stateManifest(allGlobals, exports, bodies) {
+    const taken = new Set(exports.map((e) => e.name));
+    const exportName = (n) => {
+      let name = n;
+      for (let i = 2; taken.has(name); i++) name = `${n}#${i}`;
+      taken.add(name);
+      return name;
+    };
+    const memo = new Map();
+    const vectors = []; // indices of the vector globals, in their order in memory
+    const globals = this.globals.map((g) => {
+      const ls = leafTypes(g.type);
+      const names = ls.map((t, i) => {
+        if (isVector(t)) return null;
+        const leaf = allGlobals[g.index + i];
+        leaf.export = exportName(leaf.name);
+        exports.push({ name: leaf.export, kind: 3, index: g.index + i });
+        return leaf.export;
+      });
+      const slots = ls.map((t, i) => (isVector(t) ? vectors.push(g.index + i) - 1 : null));
+      return { name: g.name, origin: g.origin, type: describeType(g.type, memo), exports: names, v128: slots };
+    });
+    if (vectors.length) {
+      const global = (i) => ({ index: i, name: allGlobals[i].name });
+      const add = (name, build) => {
+        const sym = {
+          name,
+          origin: 'prelude',
+          synthetic: true,
+          ret: 'void',
+          params: [{ type: 'int' }],
+          paramSyms: [],
+          paramLeafCount: 1,
+          locals: [{ name: 'addr', type: 'int' }],
+          index: this.imports.length + this.funcs.length,
+        };
+        this.funcs.push(sym);
+        exports.push({ name: exportName(name), kind: 0, index: sym.index, fn: sym });
+        const fg = new FnGen(this, sym);
+        vectors.forEach((g, k) => build(fg, global(g), 16 * k));
+        fg.nameLocals();
+        bodies.push(fg);
+      };
+      add('__save_v128', (fg, g, offset) => {
+        fg.emit('local.get', 0);
+        fg.emit('global.get', g);
+        fg.emit('v128.store', 4, offset);
+      });
+      add('__load_v128', (fg, g, offset) => {
+        fg.emit('local.get', 0);
+        fg.emit('v128.load', 4, offset);
+        fg.emit('global.set', g);
+      });
+    }
+    const arrays = this.arrays
+      .filter((a) => a.mutable)
+      .map((a) => ({
+        name: a.name,
+        origin: a.origin,
+        type: describeType(a.elem, memo),
+        addr: a.addr,
+        length: a.size,
+        stride: sizeOf(a.elem),
+        offsets: isAggregate(a.elem) ? a.elem.leafOffsets : [0],
+      }));
+    return { globals, arrays, vectors: vectors.length, strings: [...this.strings], dataEnd: this.dataEnd };
   }
 
   generateBodies() {
@@ -484,7 +588,7 @@ class Generator {
     for (const g of globals) {
       const init = g.type === 'float' ? `f64.const ${f64Text(g.value)}` : isVector(g.type) ? `v128.const ${v128Text(g.type, g.value)}` : `i32.const ${g.value}`;
       const ty = g.mutable ? `(mut ${vt(g.type)})` : vt(g.type);
-      const ex = g.name === '__screen' ? ` (export "__screen")` : '';
+      const ex = g.export ? ` (export "${g.export}")` : g.name === '__screen' ? ` (export "__screen")` : '';
       out.push(`  (global $${g.name}${ex} ${ty} (${init}))`);
     }
     for (const fg of bodies) {

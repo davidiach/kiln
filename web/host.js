@@ -1,7 +1,7 @@
 // Runs a compiled Kiln program and reports back through `post`.
 // Used inside a Web Worker, or directly on the main thread as a fallback.
 
-import { instantiate, explainError } from '../src/runtime.js';
+import { instantiate, explainError, transferState } from '../src/runtime.js';
 import { MAX_SOUNDS_PER_FRAME } from '../src/sound.js';
 
 const MAX_LINES = 400;
@@ -90,6 +90,18 @@ export function createHost(post) {
           const audio = audioChunk(msg.t);
           const transfer = [px?.buffer, audio?.samples.buffer].filter(Boolean);
           post({ type: 'frame', t: msg.t, pixels: px, audio, ...flush() }, transfer);
+        } catch (e) {
+          fail(e);
+        }
+      } else if (msg.type === 'swap' && inst) {
+        // Live reload: the new version takes over the running program's state
+        // instead of starting again from main().
+        try {
+          setInput(msg.input);
+          const next = await instantiate(msg.program, { print, input, sound, startTime: msg.t, sampleRate: audioRate });
+          const report = transferState(inst, next);
+          inst = next;
+          post({ type: 'swapped', t: msg.t, report, hasFrame: inst.hasFrame, hasAudio: inst.hasAudio, hasScreen: inst.hasScreen, ...flush() });
         } catch (e) {
           fail(e);
         }

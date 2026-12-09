@@ -36,6 +36,7 @@
     <div class="pane-head">
       <span id="filename">hello.kiln</span>
       <label class="live"><input type="checkbox" id="live" checked> Live</label>
+      <label class="live keep" title="Live edits keep the program's variables and arrays, so it carries on where it was. Run always starts over."><input type="checkbox" id="keep" checked> Keep state</label>
       <button id="revert" class="link" hidden>Revert to original</button>
     </div>
     <div id="editor"></div>
@@ -49,6 +50,7 @@
     </div>
     <div class="status">
       <span id="runstate" class="runstate">idle</span>
+      <span id="swapnote" class="swapnote" role="status"></span>
       <span id="stats" class="stats"></span>
       <button id="sound" class="sound-btn" aria-pressed="false" title="Sound"></button>
     </div>

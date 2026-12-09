@@ -52,7 +52,11 @@ const runner = new Runner({
   onPrint: printLines,
   onError: showRuntimeError,
   onState: showState,
+  onSwap: showSwap,
 });
+
+$('#keep').checked = store.get('kiln.keep') !== '0';
+$('#keep').addEventListener('change', () => store.set('kiln.keep', $('#keep').checked ? '1' : '0'));
 
 // ------------------------------------------------------------- documents
 
@@ -127,8 +131,13 @@ function onEdit(value) {
   clearTimeout(compileTimer);
   compileTimer = setTimeout(() => {
     const r = doCompile();
-    if (r.ok && $('#live').checked) start(r, false);
+    if (r.ok && $('#live').checked && !(keepState() && runner.swap(r))) start(r, false);
   }, 250);
+}
+
+/** Live edits carry the running program's state over, except in the tour, where every edit starts afresh. */
+function keepState() {
+  return $('#keep').checked && !tour.active;
 }
 
 function doCompile() {
@@ -136,7 +145,8 @@ function doCompile() {
   let r;
   try {
     // The name shows up in the source map, i.e. in the browser's devtools.
-    r = compile(src, { filename: $('#filename').textContent || 'program.kiln' });
+    // exportState: live edits can hand the program's state to the new version.
+    r = compile(src, { filename: $('#filename').textContent || 'program.kiln', exportState: true });
   } catch (e) {
     r = { ok: false, errors: [{ message: `internal compiler error: ${e.message}`, span: { line: 1, col: 1, start: 0, end: 0 } }] };
     console.error(e);
@@ -172,6 +182,11 @@ function run(resetTime) {
 
 function start(r, resetTime) {
   clearConsole();
+  clearTimeout(swapTimer);
+  $('#swapnote').classList.remove('show');
+  $('#swapnote').textContent = '';
+  // The tour starts every edit afresh, so the toggle doesn't apply there.
+  $('#keep').parentElement.hidden = tour.active;
   tour.noteRestart();
   runner.start(r, { resetTime });
 }
@@ -212,6 +227,34 @@ function showState({ state, fps }) {
     error: 'runtime error',
   };
   el.textContent = labels[state] ?? state;
+}
+
+let swapTimer = 0;
+
+/** After a live edit took over the program's state: say what carried over. */
+function showSwap({ kept, partly, reset, added }) {
+  const el = $('#swapnote');
+  const names = (l) => (l.length > 3 ? `${l.slice(0, 3).join(', ')} +${l.length - 3}` : l.join(', '));
+  const parts = [];
+  if (reset.length) parts.push(`reset ${names(reset)}`);
+  if (partly.length) parts.push(`partly kept ${names(partly)}`);
+  if (added.length) parts.push(`new ${names(added)}`);
+  el.textContent = `↻ updated${kept.length ? ', state kept' : ''}${parts.length ? ` · ${parts.join(' · ')}` : ''}`;
+  el.title = [
+    kept.length && `Kept: ${kept.join(', ')}`,
+    partly.length && `Partly kept (some fields changed type or were removed): ${partly.join(', ')}`,
+    reset.length && `Reset to their initial value (type changed): ${reset.join(', ')}`,
+    added.length && `New: ${added.join(', ')}`,
+    'Run starts the program over from main().',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  el.classList.add('show');
+  clearTimeout(swapTimer);
+  swapTimer = setTimeout(() => {
+    el.classList.remove('show');
+    swapTimer = setTimeout(() => (el.textContent = ''), 700); // after the fade
+  }, 4000);
 }
 
 function clearConsole() {

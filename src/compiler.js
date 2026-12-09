@@ -22,6 +22,9 @@ const now = () => (typeof performance !== 'undefined' ? performance.now() : Date
  * options.inline (default true): expand calls to small single-expression
  * functions, methods and operators at the call site.
  * options.filename: the program's name in the source map (default program.kiln).
+ * options.exportState: export the program's globals and describe its state in
+ * the result's `state`, so a new version can take over a running one (see
+ * transferState in runtime.js). The playground compiles this way.
  *
  * The result's `sourceMap` maps every instruction back to its Kiln line; see
  * withSourceMapURL() to point a binary at it.

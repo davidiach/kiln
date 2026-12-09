@@ -78,6 +78,47 @@ node bin/kiln.js render examples/raymarch.kiln -t 3 -o shot.png   # headless scr
 node bin/kiln.js audio examples/sequencer.kiln -t 8 -o loop.wav    # headless audio recording
 ```
 
+### Live edits keep their state
+
+Edit a program while it runs and the new version takes over where the old one was, instead of starting again. Its
+globals and arrays keep their values, so you can recolor the falling sand without losing the sand, retune the
+synthesizer while it plays, or fix a bug in a game without losing your place. **Run** starts over from `main()`, and
+unticking **Keep state** makes every edit start over too. The guided tour always starts over, so each lesson's
+check sees a fresh run.
+
+![Recoloring the sand while it falls: the pile on screen turns pink and nothing is lost](docs/img/live.jpg)
+
+What carries over is matched by name, so a value survives as long as its meaning is still clear:
+
+- A global or array keeps its value if the new program still declares it, even while no code uses it (so commenting
+  code out and back in loses nothing). A new one starts as declared, and `main()` doesn't run again.
+- Struct fields match by name, in any order. Enum values match by variant name, even if the variants were
+  reordered, and keep the fields that still exist. A value whose type changed (an `int` that became a `float`, say)
+  starts as declared.
+- Arrays keep as many elements as both versions have.
+- A string keeps its text, even if you edited its literal out of the program.
+- The status line says what happened, for example `↻ updated, state kept · reset speed · new lives`.
+
+Under the hood, the playground compiles with `compile(src, { exportState: true })`. Every global is then exported, and
+the result carries a small manifest: each global's and array's type, its leaves and their addresses, and the string
+literal table. `transferState(old, new)` from [`src/runtime.js`](src/runtime.js) decodes each old value, merges it
+into the new layout, and writes it into the new instance before its first frame. JavaScript can't read a `v128` global,
+so programs with vector globals get two generated helpers that copy them through memory:
+
+```wasm
+(global $freq (mut v128) (v128.const f32x4 220 220 220 220))
+(global $tick (export "tick") (mut i32) (i32.const 0))
+
+(func $__save_v128 (export "__save_v128") (param $addr i32)
+  local.get $addr
+  global.get $freq
+  v128.store
+)
+```
+
+The test suite checks this in a strong way: every example is run for 20 frames, swapped into a fresh copy of itself, and
+run for 20 more, and its pixels must match a run that never swapped.
+
 ## A taste
 
 ```rust
@@ -587,7 +628,7 @@ source ──lex──▶ tokens ──parse──▶ AST ──check──▶ t
 | [`src/codegen.js`](src/codegen.js) | Emits wasm instructions and a matching WAT listing side by side; strips dead code |
 | [`src/wasm.js`](src/wasm.js) | LEB128, section encoding, the opcode table |
 | [`src/prelude.js`](src/prelude.js) | The standard library, in Kiln |
-| [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events |
+| [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version |
 | [`src/sound.js`](src/sound.js), [`src/synth.js`](src/synth.js) | The sound spec, and an offline synth with a WAV encoder |
 | [`web/`](web) | The playground: editor, worker runner with a watchdog, audio, inspector tabs, the guided tour |
 | [`scripts/build.js`](scripts/build.js) | A 40-line bundler, then inlines everything into one HTML file |
@@ -621,8 +662,9 @@ A few details I enjoyed:
   `stack overflow in 'down' (line 3)`, and the playground marks that line.
 - **The playground can't be frozen.** Programs run in a Web Worker built from a blob. The main thread only requests the
   next frame when the previous one is done, and a watchdog terminates a worker that stops answering.
-- **Live edits keep the clock.** Recompiling restarts the program but not `t`, so you can tweak a shader's constants and
-  watch it change smoothly.
+- **Live edits keep the clock and the state.** A new version of a running program inherits its globals and arrays
+  (see [Live edits keep their state](#live-edits-keep-their-state)), and `t` keeps counting, so you can tweak a
+  shader's constants and watch it change smoothly.
 
 Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 
@@ -653,7 +695,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 188 tests: language semantics, structs, enums and match, methods, operators, inlining, SIMD, locals, source maps, sound, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 204 tests: language semantics, structs, enums and match, methods, operators, inlining, SIMD, locals, source maps, sound, live edits, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -667,7 +709,8 @@ Kiln is deliberately small. There are no closures, generics, interfaces, heap al
 modules; arrays are global and can't be passed around. The inliner only handles single-expression bodies, and SIMD has
 no 64-bit integer lanes, so `f64x2` has no bit-casts. Enums can't be generic (there's no `Option<T>`), and a pattern
 can't look inside a field (`Circle(_, 0.0)`); use a guard instead. Locals are reused at statement granularity, not per
-instruction, and source maps are per statement too, not per expression.
+instruction, and source maps are per statement too, not per expression. Live edits match state by name, so renaming a
+global resets it.
 
 ## License
 
