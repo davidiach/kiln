@@ -310,6 +310,26 @@ function reset(d, bv, count) {
   return bv;
 }
 
+const ensure = (mem, end) => {
+  if (end > mem.buffer.byteLength) mem.grow(Math.ceil((end - mem.buffer.byteLength) / 65536));
+};
+const align16 = (x) => Math.ceil(x / 16) * 16;
+
+/**
+ * The values of a program's vector globals, 16 bytes each. JS can't read a
+ * v128 global, so they travel through free memory after the data, by way of
+ * the function the compiler adds for this.
+ */
+function saveVectors(inst) {
+  const n = inst.compiled.state.vectors;
+  if (!n) return [];
+  const mem = inst.exports.memory;
+  const at = align16(inst.dataEnd);
+  ensure(mem, at + 16 * n);
+  inst.exports.__save_v128(at);
+  return Array.from({ length: n }, (_, k) => new Uint8Array(mem.buffer.slice(at + 16 * k, at + 16 * k + 16)));
+}
+
 /**
  * Carry the state of a running program over to a new version of it: every
  * global and mutable array the new version still has, by name, keeps its
@@ -325,22 +345,8 @@ export function transferState(from, to) {
   const oldMem = from.exports.memory;
   const newMem = to.exports.memory;
 
-  // JS can't read a v128 global: vector globals travel through free memory
-  // after the data, by way of the functions the compiler adds for this.
-  const ensure = (mem, end) => {
-    if (end > mem.buffer.byteLength) mem.grow(Math.ceil((end - mem.buffer.byteLength) / 65536));
-  };
-  const align16 = (x) => Math.ceil(x / 16) * 16;
-  const saveVectors = (inst, state) => {
-    if (!state.vectors) return [];
-    const mem = inst.exports.memory;
-    const at = align16(inst.dataEnd);
-    ensure(mem, at + 16 * state.vectors);
-    inst.exports.__save_v128(at);
-    return Array.from({ length: state.vectors }, (_, k) => new Uint8Array(mem.buffer.slice(at + 16 * k, at + 16 * k + 16)));
-  };
-  const oldVectors = saveVectors(from, a);
-  const newVectors = saveVectors(to, b); // their initial values, for whatever doesn't carry over
+  const oldVectors = saveVectors(from);
+  const newVectors = saveVectors(to); // their initial values, for whatever doesn't carry over
 
   const ov = new DataView(oldMem.buffer);
   let nv = new DataView(newMem.buffer);
@@ -457,4 +463,120 @@ export function transferState(from, to) {
     to.exports.__load_v128(at);
   }
   return report;
+}
+
+// ------------------------------------------------------------- inspecting state
+
+const typeName = (d) => (typeof d === 'string' ? d : d.struct ?? d.enum);
+
+/** A vector's 16 bytes as Kiln prints it: f32x4(1.0, 2.0, 3.0, 4.0). */
+function showVector(t, bytes) {
+  const b = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + 16);
+  const lanes =
+    t === 'f32x4' ? [...new Float32Array(b)].map(formatF32)
+    : t === 'f64x2' ? [...new Float64Array(b)].map(formatFloat)
+    : t === 'i32x4' ? [...new Int32Array(b)].map(String)
+    : t === 'boolx4' ? [...new Int32Array(b)].map((x) => String(x !== 0))
+    : [0, 2].map((i) => String(new Int32Array(b)[i] !== 0)); // boolx2: two 64-bit lanes
+  return `${t}(${lanes.join(', ')})`;
+}
+
+/** A decoded value as text, the way print shows it, except that strings are quoted. */
+function show(d, v) {
+  if (typeof d === 'string') {
+    if (d === 'int') return String(v);
+    if (d === 'float') return formatFloat(Number(v.toPrecision(7))); // short enough to scan
+    if (d === 'bool') return v ? 'true' : 'false';
+    if (d === 'str') return JSON.stringify(v);
+    return v === undefined ? `${d}(?)` : showVector(d, v);
+  }
+  if (d.struct) return `${d.struct}(${d.fields.map(([, fd], j) => show(fd, v[j])).join(', ')})`;
+  const variant = d.variants[v.v];
+  if (!variant) return `${d.enum}.? (tag ${v.v})`;
+  const fields = variant[1].map(([, fd], j) => show(fd, v.f[j]));
+  return `${d.enum}.${variant[0]}${fields.length ? `(${fields.join(', ')})` : ''}`;
+}
+
+/**
+ * A snapshot of a program's own globals and arrays, for display: each with
+ * its name, type and value as text. An array of enums is summed up by how
+ * many elements hold each variant; any other array shows its first elements.
+ * Needs a program compiled with { exportState: true }.
+ */
+export function inspectState(inst, { items = 8 } = {}) {
+  const st = inst.compiled.state;
+  if (!st) return [];
+  const vectors = saveVectors(inst);
+  const mem = inst.exports.memory;
+  const view = new DataView(mem.buffer);
+  const text = (ptr) => decoder.decode(new Uint8Array(mem.buffer, ptr + 4, view.getInt32(ptr, true)));
+  const read = (addr, t) =>
+    t === 'float' ? view.getFloat64(addr, true)
+    : t === 'str' ? text(view.getInt32(addr, true))
+    : isVectorType(t) ? new Uint8Array(mem.buffer.slice(addr, addr + 16))
+    : view.getInt32(addr, true);
+  const out = [];
+  for (const g of st.globals) {
+    if (g.origin !== 'user') continue;
+    const leaves = leavesOf(g.type);
+    const get = (i) => {
+      if (g.v128[i] !== null) return vectors[g.v128[i]];
+      const e = inst.exports[g.exports[i]];
+      return leaves[i] === 'str' ? text(e.value) : e.value;
+    };
+    const value = decode(g.type, get);
+    const entry = { name: g.name, kind: 'global', type: typeName(g.type), value: show(g.type, value), editable: false };
+    if (['int', 'float', 'bool'].includes(g.type)) {
+      entry.editable = true;
+      entry.exact = g.type === 'bool' ? (value ? 'true' : 'false') : formatFloat(value).replace(/\.0$/, g.type === 'int' ? '' : '.0');
+    }
+    out.push(entry);
+  }
+  for (const a of st.arrays) {
+    if (a.origin !== 'user') continue;
+    const leaves = leavesOf(a.type);
+    const at = (k) => (i) => read(a.addr + k * a.stride + a.offsets[i], leaves[i]);
+    let value;
+    if (a.type.enum) {
+      const counts = new Map();
+      for (let k = 0; k < a.length; k++) {
+        const tag = view.getInt32(a.addr + k * a.stride + a.offsets[0], true);
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+      value = [...counts]
+        .sort((x, y) => y[1] - x[1])
+        .map(([tag, n]) => `${a.type.variants[tag]?.[0] ?? `tag ${tag}`} ×${n}`)
+        .join(', ');
+    } else {
+      const shown = Math.min(items, a.length);
+      const vals = Array.from({ length: shown }, (_, k) => show(a.type, decode(a.type, at(k))));
+      value = `[${vals.join(', ')}${a.length > shown ? ', …' : ''}]`;
+    }
+    out.push({ name: a.name, kind: 'array', type: `[${typeName(a.type)}; ${a.length}]`, value, editable: false });
+  }
+  return out;
+}
+
+/**
+ * Set a global of type int, float or bool from text, as typed in an
+ * inspector. Returns an error message, or null when it worked.
+ */
+export function pokeState(inst, name, input) {
+  const g = inst.compiled.state?.globals.find((x) => x.name === name && x.origin === 'user');
+  if (!g || !['int', 'float', 'bool'].includes(g.type)) return `${name} can't be edited here`;
+  const s = String(input).trim();
+  let v;
+  if (g.type === 'bool') {
+    if (s !== 'true' && s !== 'false') return 'expected true or false';
+    v = s === 'true' ? 1 : 0;
+  } else {
+    v = Number(s.replaceAll('_', ''));
+    if (s === '' || !Number.isFinite(v)) return `expected ${g.type === 'int' ? 'an int' : 'a number'}`;
+    if (g.type === 'int') {
+      if (!Number.isInteger(v) || v < -(2 ** 31) || v > 2 ** 32 - 1) return 'expected a 32-bit int';
+      v |= 0;
+    }
+  }
+  inst.exports[g.exports[0]].value = v;
+  return null;
 }

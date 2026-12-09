@@ -53,6 +53,7 @@ const runner = new Runner({
   onError: showRuntimeError,
   onState: showState,
   onSwap: showSwap,
+  onSnapshot: showSnapshot,
 });
 
 $('#keep').checked = store.get('kiln.keep') !== '0';
@@ -182,6 +183,9 @@ function run(resetTime) {
 
 function start(r, resetTime) {
   clearConsole();
+  snapshot = null;
+  shownValues.clear();
+  if (activeTab === 'state') renderState();
   clearTimeout(swapTimer);
   $('#swapnote').classList.remove('show');
   $('#swapnote').textContent = '';
@@ -227,6 +231,7 @@ function showState({ state, fps }) {
     error: 'runtime error',
   };
   el.textContent = labels[state] ?? state;
+  if (activeTab === 'state' && state !== 'running') renderState(); // values stop being editable
 }
 
 let swapTimer = 0;
@@ -365,6 +370,8 @@ document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('cli
 
 function selectTab(name) {
   activeTab = name;
+  runner.wantSnapshots = name === 'state';
+  if (name === 'state') renderState();
   tour?.noteTab(name);
   document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
   document.querySelectorAll('.tab').forEach((t) => (t.hidden = t.id !== `tab-${name}`));
@@ -381,6 +388,84 @@ function refreshTab() {
     rendered.bytes = lastGood;
     renderBytes(lastGood);
   }
+}
+
+// ------------------------------------------------------------- state tab
+
+let snapshot = null; // the running program's globals and arrays, as last reported
+const shownValues = new Map(); // name -> value text on screen, to flash what changed
+
+function showSnapshot(entries, errors) {
+  snapshot = entries;
+  if (errors.length) $('#tab-state .state-error').textContent = errors.join('; ');
+  if (activeTab === 'state') renderState();
+}
+
+function renderState() {
+  const body = $('#tab-state tbody');
+  const note = $('#tab-state .state-note');
+  if (!snapshot) {
+    body.innerHTML = '';
+    note.textContent = 'Run a program to see its globals and arrays here.';
+    return;
+  }
+  const running = runner.state === 'running';
+  note.textContent = !snapshot.length
+    ? 'This program has no globals or arrays of its own.'
+    : running
+      ? 'Updated as the program runs. Click a number or a bool to change it.'
+      : 'The values the program ended with.';
+  const names = snapshot.map((e) => e.name).join('\n');
+  if (body.dataset.names !== names) {
+    body.dataset.names = names;
+    body.innerHTML = snapshot
+      .map((e) => `<tr data-name="${escapeHtml(e.name)}"><th>${escapeHtml(e.name)}</th><td class="val"></td><td class="ty">${escapeHtml(e.type)}</td></tr>`)
+      .join('');
+  }
+  snapshot.forEach((e, i) => {
+    const row = body.rows[i];
+    row.querySelector('.ty').textContent = e.type;
+    const cell = row.querySelector('.val');
+    if (cell.querySelector('input')) return; // being edited
+    const before = shownValues.get(e.name);
+    shownValues.set(e.name, e.value);
+    const canEdit = e.editable && running;
+    const el = document.createElement(canEdit ? 'button' : 'span');
+    el.textContent = e.value;
+    el.title = canEdit ? `${e.value}\nClick to change` : e.value;
+    if (canEdit) el.addEventListener('click', () => editValue(cell, e));
+    cell.replaceChildren(el);
+    if (before !== undefined && before !== e.value) {
+      cell.classList.remove('changed');
+      void cell.offsetWidth; // restart the flash
+      cell.classList.add('changed');
+    }
+  });
+}
+
+function editValue(cell, entry) {
+  const input = document.createElement('input');
+  input.value = entry.exact ?? entry.value;
+  input.spellcheck = false;
+  input.setAttribute('aria-label', `New value for ${entry.name}`);
+  const done = (commit) => {
+    if (!input.isConnected) return;
+    if (commit) {
+      runner.poke(entry.name, input.value);
+      $('#tab-state .state-error').textContent = '';
+    }
+    cell.replaceChildren();
+    shownValues.delete(entry.name);
+    renderState();
+  };
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') done(true);
+    else if (ev.key === 'Escape') done(false);
+  });
+  input.addEventListener('blur', () => done(false));
+  cell.replaceChildren(input);
+  input.focus();
+  input.select();
 }
 
 function renderBytes(r) {

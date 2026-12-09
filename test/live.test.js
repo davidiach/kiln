@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { compile, formatError } from '../src/compiler.js';
-import { instantiate, transferState } from '../src/runtime.js';
+import { instantiate, transferState, inspectState, pokeState } from '../src/runtime.js';
 
 function build(src, options = {}) {
   const r = compile(src, { exportState: true, ...options });
@@ -256,4 +256,63 @@ test('a global or array the program stops using for a while keeps its value', as
   assert.deepEqual(lines, ['5 7']);
   // Without exportState, unused globals are still left out.
   assert.doesNotMatch(compile(v2).wat, /score/);
+});
+
+test('inspectState shows globals and arrays as text, the way print does', async () => {
+  const src = `
+struct P { x: float, y: float }
+enum Cell { Air, Sand, Fire(life: int) }
+var n = 7;
+var ratio = 0.1 + 0.2;
+var on = true;
+var name = "kiln";
+var p = P(1.5, -2.0);
+var c = Cell.Fire(3);
+var v = f32x4(1.0, 2.0, 3.0, 4.0);
+var grid: [int; 20];
+var cells: [Cell; 6];
+var pts: [P; 2];
+let FIXED = [1, 2, 3];
+fn frame(t: float) {
+  grid[1] = 5;
+  cells[0] = Cell.Sand;
+  cells[1] = Cell.Sand;
+  cells[2] = Cell.Fire(9);
+  pts[1] = P(3.0, 4.0);
+  print(FIXED[0]);
+}`;
+  const inst = await instantiate(build(src), { print: () => {} });
+  inst.frame(0);
+  const rows = inspectState(inst).map(({ name, type, value, editable }) => `${name}: ${type} = ${value}${editable ? ' *' : ''}`);
+  assert.deepEqual(rows, [
+    'n: int = 7 *',
+    'ratio: float = 0.3 *', // shown to 7 significant digits
+    'on: bool = true *',
+    'name: str = "kiln"',
+    'p: P = P(1.5, -2.0)',
+    'c: Cell = Cell.Fire(3)',
+    'v: f32x4 = f32x4(1.0, 2.0, 3.0, 4.0)',
+    'grid: [int; 20] = [0, 5, 0, 0, 0, 0, 0, 0, …]',
+    'cells: [Cell; 6] = Air ×3, Sand ×2, Fire ×1',
+    'pts: [P; 2] = [P(0.0, 0.0), P(3.0, 4.0)]',
+  ]);
+  // The text to edit is exact.
+  assert.equal(inspectState(inst).find((e) => e.name === 'ratio').exact, '0.30000000000000004');
+});
+
+test('pokeState sets int, float and bool globals, and rejects anything else', async () => {
+  const src = 'var n = 1;\nvar f = 1.0;\nvar b = false;\nvar p = f32x4(0.0);\nfn frame(t: float) { print(n, f, b); }';
+  const lines = [];
+  const inst = await instantiate(build(src), { print: (l) => lines.push(l) });
+  assert.equal(pokeState(inst, 'n', ' 0x10 '), null);
+  assert.equal(pokeState(inst, 'f', '2.5e1'), null);
+  assert.equal(pokeState(inst, 'b', 'true'), null);
+  inst.frame(0);
+  assert.deepEqual(lines, ['16 25.0 true']);
+  assert.equal(pokeState(inst, 'n', '1.5'), 'expected a 32-bit int');
+  assert.equal(pokeState(inst, 'n', ''), 'expected an int');
+  assert.equal(pokeState(inst, 'f', 'abc'), 'expected a number');
+  assert.equal(pokeState(inst, 'b', '1'), 'expected true or false');
+  assert.equal(pokeState(inst, 'p', '1'), "p can't be edited here");
+  assert.equal(pokeState(inst, 'nope', '1'), "nope can't be edited here");
 });

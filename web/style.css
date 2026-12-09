@@ -376,6 +376,22 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .console .bad button { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
 .console:empty::before { content: 'Output from print() appears here.'; color: var(--muted); font-family: var(--sans); }
 
+.state { padding: 6px 12px 12px; font-size: 13px; }
+.state-note { margin: 4px 0 8px; color: var(--muted); }
+.state-error { margin: 8px 0 0; color: var(--err); }
+.state-error:empty { display: none; }
+.vars { border-collapse: collapse; width: 100%; table-layout: fixed; font: 12.5px/1.5 var(--mono); }
+.vars th { text-align: left; font-weight: 600; color: var(--ink); width: 9em; padding: 3px 10px 3px 0; vertical-align: top; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vars td { padding: 3px 0; vertical-align: top; }
+.vars .val { border-radius: 4px; }
+.vars .val span, .vars .val button { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.vars .val button { font: inherit; color: var(--cobalt); background: none; border: 0; padding: 0; cursor: text; text-align: left; max-width: 100%; }
+.vars .val button:hover { text-decoration: underline dotted; }
+.vars .val input { font: inherit; width: 100%; box-sizing: border-box; padding: 1px 4px; border: 1px solid var(--cobalt); border-radius: 4px; }
+.vars .ty { color: var(--muted); width: 9.5em; padding-left: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vars .changed { animation: changed 0.8s ease-out; }
+@keyframes changed { from { background: color-mix(in srgb, var(--ember) 18%, transparent); } to { background: transparent; } }
+
 .wat, .hex { margin: 0; padding: 10px 12px; font: 12px/1.6 var(--mono); white-space: pre; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 0; font-size: 12.5px; }
 .legend button {
@@ -428,4 +444,5 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 @media (prefers-reduced-motion: reduce) {
   .runstate.running::before { box-shadow: none; }
   .lesson.fresh .lesson-status.ok { animation: none; }
+  .vars .changed { animation: none; }
 }

@@ -1,7 +1,7 @@
 // Runs a compiled Kiln program and reports back through `post`.
 // Used inside a Web Worker, or directly on the main thread as a fallback.
 
-import { instantiate, explainError, transferState } from '../src/runtime.js';
+import { instantiate, explainError, transferState, inspectState, pokeState } from '../src/runtime.js';
 import { MAX_SOUNDS_PER_FRAME } from '../src/sound.js';
 
 const MAX_LINES = 400;
@@ -60,6 +60,14 @@ export function createHost(post) {
     if (!inst || !inst.hasScreen) return null;
     return inst.pixels(new Uint8ClampedArray(inst.width * inst.height * 4));
   };
+  /** The program's globals and arrays for the State tab. Never lets an inspector problem stop the program. */
+  const snapshot = () => {
+    try {
+      return inspectState(inst);
+    } catch (e) {
+      return [{ name: '(state unavailable)', kind: 'global', type: '', value: String(e?.message ?? e), editable: false }];
+    }
+  };
   const fail = (e) => {
     const err = explainError(e);
     post({ type: 'error', message: err.message, line: err.line, ...flush() });
@@ -78,18 +86,22 @@ export function createHost(post) {
           const px = pixels();
           const audio = audioChunk(msg.t);
           const transfer = [px?.buffer, audio?.samples.buffer].filter(Boolean);
-          post({ type: 'ready', t: msg.t, hasFrame: inst.hasFrame, hasAudio: inst.hasAudio, hasScreen: inst.hasScreen, pixels: px, audio, ...flush() }, transfer);
+          const state = snapshot(); // what main() left, also for programs that end there
+          post({ type: 'ready', t: msg.t, hasFrame: inst.hasFrame, hasAudio: inst.hasAudio, hasScreen: inst.hasScreen, pixels: px, audio, state, ...flush() }, transfer);
         } catch (e) {
           fail(e);
         }
       } else if (msg.type === 'frame' && inst) {
         try {
           setInput(msg.input);
+          // Values typed into the State tab take effect before the frame.
+          const pokeErrors = (msg.pokes ?? []).map((p) => pokeState(inst, p.name, p.value)).filter(Boolean);
           inst.frame(msg.t);
           const px = pixels();
           const audio = audioChunk(msg.t);
           const transfer = [px?.buffer, audio?.samples.buffer].filter(Boolean);
-          post({ type: 'frame', t: msg.t, pixels: px, audio, ...flush() }, transfer);
+          const state = msg.peek ? snapshot() : undefined;
+          post({ type: 'frame', t: msg.t, pixels: px, audio, state, pokeErrors, ...flush() }, transfer);
         } catch (e) {
           fail(e);
         }
@@ -101,7 +113,7 @@ export function createHost(post) {
           const next = await instantiate(msg.program, { print, input, sound, startTime: msg.t, sampleRate: audioRate });
           const report = transferState(inst, next);
           inst = next;
-          post({ type: 'swapped', t: msg.t, report, hasFrame: inst.hasFrame, hasAudio: inst.hasAudio, hasScreen: inst.hasScreen, ...flush() });
+          post({ type: 'swapped', t: msg.t, report, state: snapshot(), hasFrame: inst.hasFrame, hasAudio: inst.hasAudio, hasScreen: inst.hasScreen, ...flush() });
         } catch (e) {
           fail(e);
         }

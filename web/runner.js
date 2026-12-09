@@ -9,7 +9,7 @@ const START_LIMIT_MS = 10000;
 const FRAME_LIMIT_MS = 3000;
 
 export class Runner {
-  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState, onSwap }) {
+  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState, onSwap, onSnapshot }) {
     this.audio = audio;
     this.canvas = canvas;
     this.width = width;
@@ -21,6 +21,12 @@ export class Runner {
     this.onError = onError;
     this.onState = onState;
     this.onSwap = onSwap;
+    // The State tab: snapshots of the program's globals and arrays, taken
+    // after a frame while `wantSnapshots` is on, and values to set.
+    this.onSnapshot = onSnapshot;
+    this.wantSnapshots = false;
+    this.lastSnapshot = 0;
+    this.pokes = [];
     // `clicked` and `tapped` latch presses until a frame has seen them, so a
     // click or key tap shorter than one frame still reaches the program.
     this.input = { mouseX: width / 2, mouseY: height / 2, mouseDown: false, clicked: false, keys: new Set(), tapped: new Set() };
@@ -80,6 +86,11 @@ export class Runner {
     // step through the Kiln source; positions let runtime errors name a line.
     const binary = compiled.sourceMap ? withSourceMapURL(compiled.binary, sourceMapDataURL(compiled.sourceMap)) : compiled.binary;
     return { binary, traps: compiled.traps, positions: compiled.positions, state: compiled.state, width: compiled.width, height: compiled.height };
+  }
+
+  /** Set a global (int, float or bool) of the running program before its next frame. */
+  poke(name, value) {
+    this.pokes.push({ name, value });
   }
 
   stop() {
@@ -150,6 +161,7 @@ export class Runner {
   receive(msg) {
     this.busy = false;
     if (msg.lines?.length || msg.dropped) this.onPrint?.(msg.lines, msg.dropped);
+    if (msg.state) this.onSnapshot?.(msg.state, msg.pokeErrors ?? []);
     if (msg.sounds?.length) {
       this.stats.sounds += msg.sounds.length;
       this.stats.maxSounds = Math.max(this.stats.maxSounds, msg.sounds.length);
@@ -225,7 +237,9 @@ export class Runner {
       this.send({ type: 'swap', t: this.now(), program: this.program, input: this.inputMessage() }, FRAME_LIMIT_MS);
     }
     if (this.worker && this.ready && (this.hasFrame || this.hasAudio) && !this.busy) {
-      this.send({ type: 'frame', t: this.now(), input: this.inputMessage() }, FRAME_LIMIT_MS);
+      const peek = (this.wantSnapshots && now - this.lastSnapshot > 200) || this.pokes.length > 0;
+      if (peek) this.lastSnapshot = now;
+      this.send({ type: 'frame', t: this.now(), input: this.inputMessage(), peek, pokes: this.pokes.splice(0) }, FRAME_LIMIT_MS);
     }
   }
 

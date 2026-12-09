@@ -99,6 +99,13 @@ What carries over is matched by name, so a value survives as long as its meaning
 - A string keeps its text, even if you edited its literal out of the program.
 - The status line says what happened, for example `↻ updated, state kept · reset speed · new lives`.
 
+The same information drives the **State** tab next to the console. It shows the program's globals and arrays as it
+runs, flashing whatever just changed. An array of enums is summed up by variant, so the sand world reads as
+`Air ×14997, Water ×1223, Wall ×824, …`. Click a number or a bool to change it: set `best` to 9999 in the arcade game
+and it's on the high-score display the next frame.
+
+![The State tab, watching the falling-sand world](docs/img/state.png)
+
 Under the hood, the playground compiles with `compile(src, { exportState: true })`. Every global is then exported, and
 the result carries a small manifest: each global's and array's type, its leaves and their addresses, and the string
 literal table. `transferState(old, new)` from [`src/runtime.js`](src/runtime.js) decodes each old value, merges it
@@ -630,7 +637,7 @@ source ──lex──▶ tokens ──parse──▶ AST ──check──▶ t
 | [`src/prelude.js`](src/prelude.js) | The standard library, in Kiln |
 | [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version |
 | [`src/sound.js`](src/sound.js), [`src/synth.js`](src/synth.js) | The sound spec, and an offline synth with a WAV encoder |
-| [`web/`](web) | The playground: editor, worker runner with a watchdog, audio, inspector tabs, the guided tour |
+| [`web/`](web) | The playground: editor, worker runner with a watchdog, live edits, audio, inspector tabs (console, state, WebAssembly, bytes), the guided tour |
 | [`scripts/build.js`](scripts/build.js) | A 40-line bundler, then inlines everything into one HTML file |
 
 A few details I enjoyed:
@@ -695,7 +702,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 204 tests: language semantics, structs, enums and match, methods, operators, inlining, SIMD, locals, source maps, sound, live edits, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 206 tests: language semantics, structs, enums and match, methods, operators, inlining, SIMD, locals, source maps, sound, live edits and the State tab, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
