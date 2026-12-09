@@ -172,8 +172,10 @@ var curves: [fn(float) -&gt; float; 2] = [quad, cubic];
 ease_out(ease, 0.5)
 curves[i](t)                     // any expression that gives a function
 if ease == quad { ... }          // compare with == and !=
-struct Button { on: fn() }       // b.on() calls the field</pre>
-        <p>The type of a function value is its signature: <code>fn(int, int) -&gt; bool</code>, or <code>fn(Vec2)</code> for one that returns nothing. Function values can be locals, parameters, return values, fields, enum variants, globals and array elements. Only top-level functions are values: there are no closures, and built-ins and methods need a small wrapper function. A function variable that was never set holds no function, and calling it stops the program with its name and line. Under the hood a function value is its position in the module's table, called with <code>call_indirect</code>; a call through a constant is a plain call. The easing example keeps its curves in an array.</p>
+struct Button { on: fn() }       // b.on() calls the field
+var smooth = fn(t: float) -&gt; float { return t * t * (3.0 - 2.0 * t); };
+ease_out(fn(t: float) -&gt; float { return t * t * t; }, 0.5)</pre>
+        <p>The type of a function value is its signature: <code>fn(int, int) -&gt; bool</code>, or <code>fn(Vec2)</code> for one that returns nothing. Function values can be locals, parameters, return values, fields, enum variants, globals and array elements. A function can also be written where a value goes, without a name: <code>fn(t: float) -&gt; float { ... }</code>. It's a top-level function underneath, named after where it's written (<code>main#fn1</code> is the first in <code>main</code>; the State tab shows that name), so it can't use the locals, <code>self</code> or type parameters around it: there are no closures. Built-ins and methods aren't values; wrap them in a function. A function variable that was never set holds no function, and calling it stops the program with its name and line. Under the hood a function value is its position in the module's table, called with <code>call_indirect</code>; a call through a constant is a plain call. The easing example keeps its curves in an array.</p>
         <h3>Generics</h3>
         <pre>enum Option&lt;T&gt; { None, Some(T) }
 struct Pair&lt;A, B&gt; { a: A, b: B }

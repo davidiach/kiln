@@ -694,8 +694,9 @@ the bars still to sort; finishing a partition pushes the two slices on either si
 
 ### Function values
 
-A top-level function named without calling it is a value. Its type is its signature, written `fn(int, int) -> bool`,
-or just `fn(Vec2)` when it returns nothing. Function values can be stored, passed, returned, compared and called.
+A top-level function named without calling it is a value, and so is a function written where a value goes, with no
+name: `fn(t: float) -> float { return t * t; }`. Its type is its signature, written `fn(int, int) -> bool`, or just
+`fn(Vec2)` when it returns nothing. Function values can be stored, passed, returned, compared and called.
 
 ```rust
 fn quad(t: float) -> float { return t * t; }
@@ -707,12 +708,14 @@ fn ease_out(f: fn(float) -> float, t: float) -> float { return 1.0 - f(1.0 - t);
 struct Curve { name: str, f: fn(float) -> float }
 var curves = [Curve("QUAD", quad), Curve("CUBIC", cubic)];
 var shape = ease_out;                    // fn(fn(float) -> float, float) -> float
+var smooth = fn(t: float) -> float { return t * t * (3.0 - 2.0 * t); };
 
 fn frame(t: float) {
   for c in curves {
     let y = shape(c.f, fract(t));        // call it like any function
     let same = c.f == quad;              // compare with == and !=
   }
+  let back = ease_out(fn(t: float) -> float { return t * t * t; }, 0.5);
 }
 ```
 
@@ -733,7 +736,18 @@ fn frame(t: float) {
   name you called: `called 'shape', which holds no function (line 12)`.
 - **A call through a constant is a plain call.** With `const EASE = quad;`, `EASE(t)` compiles to `call $quad` and can be
   inlined.
-- **There are no closures.** A function value can't capture local variables, so it's always a top-level function.
+- **A function written as a value is a top-level function with a made-up name.** It's named after where it's
+  written: `main#fn1` is the first one in `main`, `Ball.update#fn2` the second in a method, and `smooth#fn1` the one
+  in `smooth`'s initializer. The State tab and the profiler show that name. It doesn't change when other code does,
+  so after a live edit a global that holds one still does, and runs its new body.
+- **There are no closures.** A function written inside another can't use that function's locals, `self` or type
+  parameters, and the error says which one it tried:
+
+  ```
+  error: 'k' is a local of the function this one is written in, and Kiln has no closures
+    hint: pass it in as a parameter, or keep it in a global
+  ```
+
   Built-ins like `sqrt` and methods aren't values, and the error shows a one-line wrapper to write instead. Function
   values can't be printed or converted with `as`, and exported functions can't take or return them, since JavaScript
   would pass plain numbers.
@@ -1117,6 +1131,10 @@ A few details I enjoyed:
 - **Function values are table positions.** A function named as a value gets a slot in the module's one `funcref`
   table, which the element section fills from position 1. Calls through a value check for 0 and then use
   `call_indirect`, whose type the checker has already guaranteed, so the engine's signature check never fails.
+- **A function written as a value is lifted out.** The parser moves `fn(...) { ... }` to the top level, right after
+  the item it's written in, under a name with a `#` in it, which no name you write can have. From there on it's an
+  ordinary function. The checker checks it after the code it's written in, so it knows which locals were around it
+  and can name the one a closure tried to use. Tips show it as `fn(t: float) -> float`, never by its made-up name.
 - **Most bounds checks prove themselves away.** Codegen tracks a range for every `int` it can: loop variables, `let`s,
   `x & 63`, `n % W`, `y * W + x`, `min`/`max`/`clamp`/`abs`, the result of a small function, and whatever an `if`, a
   `&&` or an early `return` has ruled out. When an index's range fits the array, or stays below `len(xs)` for a slice
@@ -1248,7 +1266,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 381 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 388 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -1258,15 +1276,14 @@ from the default branch (enable it under *Settings → Pages → Source: GitHub 
 
 ## Limits and ideas
 
-Kiln is deliberately small. There are no closures (function values are top-level functions only), traits or
-interfaces (generics can't say what their types must support), heap allocation, string concatenation or modules;
-arrays are global and fixed-size (slices can point into them, but there's nothing like a growable list). The inliner
-only handles single-expression bodies, and SIMD has no 64-bit integer lanes, so `f64x2` has no bit-casts. Floats
-can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. A generic function's body is only checked
-once something uses it. Tuples have no methods or operator methods of their own (write a struct for that), and
-`+=` can't assign to a tuple of places. Locals are reused at statement granularity, not per
-instruction, and source maps are per statement too, not per expression. Live edits match state by name, so renaming a
-global resets it.
+Kiln is deliberately small. There are no closures (a function written as a value can't use the locals around it),
+traits or interfaces (generics can't say what their types must support), heap allocation, string concatenation or
+modules; arrays are global and fixed-size (slices can point into them, but there's nothing like a growable list). The
+inliner only handles single-expression bodies, and SIMD has no 64-bit integer lanes, so `f64x2` has no bit-casts.
+Floats can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. A generic function's body is only
+checked once something uses it. Tuples have no methods or operator methods of their own (write a struct for that), and
+`+=` can't assign to a tuple of places. Locals are reused at statement granularity, not per instruction, and source
+maps are per statement too, not per expression. Live edits match state by name, so renaming a global resets it.
 
 ## License
 

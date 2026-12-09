@@ -168,10 +168,15 @@ class Parser {
 
   program() {
     const items = [];
+    this.lifted = []; // functions written as values, lifted out to the top level
+    this.lambdas = new Map(); // how many each item has, for their names
     while (this.peek().kind !== 'eof') {
+      this.owner = null;
+      this.typeScope = []; // type parameters a function written as a value can't use
       const item = this.item();
       if (item.kind === 'Multi') items.push(...item.stmts);
       else items.push(item);
+      items.push(...this.lifted.splice(0));
     }
     return { kind: 'Program', items };
   }
@@ -200,13 +205,17 @@ class Parser {
     const targetArgs = this.is('<') ? this.typeArgs().args : null;
     const open = this.expect('{', `after 'impl ${nameTok.text}${targetArgs ? '<...>' : ''}'`);
     const methods = [];
+    this.implTypes = typeParams?.map((p) => p.name) ?? [];
     while (!this.is('}')) {
       if (this.peek().kind === 'eof') throw this.error("unclosed impl block: expected '}'", open);
       if (this.is('export')) throw this.error("methods can't be exported; export a plain function that calls the method instead");
       if (!this.is('fn')) throw this.error(`only methods ('fn ...') can go inside an impl block, found ${this.describe(this.peek())}`);
+      this.implTarget = nameTok.text;
       methods.push(this.fn(false, this.peek(), true));
+      this.implTarget = null;
     }
     this.next();
+    this.implTypes = [];
     return { kind: 'Impl', target: nameTok.text, targetSpan: nameTok, typeParams, targetArgs, methods, span: kw };
   }
 
@@ -272,7 +281,31 @@ class Parser {
     return { kind: 'Enum', name: nameTok.text, nameSpan: nameTok, typeParams, variants, span: nameTok };
   }
 
-  fn(exported, startTok, isMethod = false) {
+  /**
+   * fn(t: float) -> float { return t * t; } where a value goes: a function with no
+   * name, lifted out to the top level after the item it's in. Its name, like
+   * main#fn1 (the first in main), can't clash with one you write, and stays the
+   * same when other code changes, so a live edit keeps a global that holds it.
+   */
+  lambda() {
+    const t = this.peek();
+    if (this.peek(1).kind === 'ident') {
+      throw this.error('a function written as a value has no name', this.peek(1), `drop '${this.peek(1).text}': fn(...) { ... }`);
+    }
+    if (this.peek(1).text === '<') throw this.error("a function written as a value can't have type parameters", this.peek(1), 'declare it at the top level: fn name<T>(...) { ... }');
+    const owner = this.owner ?? 'top';
+    const n = (this.lambdas.get(owner) ?? 0) + 1;
+    this.lambdas.set(owner, n);
+    // in the order they start, so one written inside another is checked after it
+    const slot = this.lifted.push(null) - 1;
+    const decl = this.fn(false, t, false, `${owner}#fn${n}`);
+    decl.outerTypes = this.typeScope;
+    this.lifted[slot] = decl;
+    return { kind: 'Ident', name: decl.name, span: t, lambda: decl };
+  }
+
+  fn(exported, startTok, isMethod = false, anonymous = null) {
+    if (anonymous) return this.fnRest(exported, startTok, false, { ...this.expect('fn'), text: anonymous }, anonymous);
     this.expect('fn');
     const op = this.peek();
     const isOperator = isMethod && op.kind === 'punct' && OVERLOADABLE.has(op.text);
@@ -280,12 +313,19 @@ class Parser {
       throw this.error(`operators can only be defined for a struct, inside its impl block: impl T { fn ${op.text}(self, o: T) -> T { ... } }`);
     }
     const nameTok = isOperator ? this.next() : this.ident(isMethod ? 'a method name' : 'a function name');
+    // what a function written inside this one is named after
+    this.owner = isMethod ? `${this.implTarget}.${nameTok.text}` : nameTok.text;
+    return this.fnRest(exported, startTok, isMethod, nameTok, null, isOperator);
+  }
+
+  fnRest(exported, startTok, isMethod, nameTok, anonymous, isOperator = false) {
     if (isMethod && this.is('<')) {
       throw this.error("methods can't have type parameters of their own", this.peek(),
         'put them on the impl instead: impl<T> Box<T> { ... }, or make it a plain function: fn name<T>(...)');
     }
-    const typeParams = isMethod ? null : this.typeParams('a function');
-    this.expect('(', 'after function name');
+    const typeParams = isMethod || anonymous ? null : this.typeParams('a function');
+    if (!anonymous) this.typeScope = [...(isMethod ? this.implTypes ?? [] : []), ...(typeParams ?? []).map((p) => p.name)];
+    this.expect('(', anonymous ? "after 'fn'" : 'after function name');
     const params = [];
     // A method's first parameter may be `self` (a copy of the value it's
     // called on) or `var self` (it may change that value).
@@ -318,12 +358,13 @@ class Parser {
     this.expect(')', 'to close the parameter list');
     let ret = null;
     if (this.eat('->')) ret = this.type();
-    if (!this.is('{')) throw this.error(`expected '{' to start the body of '${nameTok.text}', found ${this.describe(this.peek())}`);
+    if (!this.is('{')) throw this.error(`expected '{' to start the body of ${anonymous ? 'the function' : `'${nameTok.text}'`}, found ${this.describe(this.peek())}`);
     const body = this.block();
     return {
       kind: 'Fn',
       name: nameTok.text,
       nameSpan: nameTok,
+      anonymous: !!anonymous,
       typeParams,
       params,
       ret,
@@ -352,6 +393,7 @@ class Parser {
         `at the top level, declare each global by itself, or take tuples apart: ${kw.text} (a, b) = (1, 2);`);
     }
     const nameTok = this.ident('a variable name');
+    this.owner = nameTok.text;
     let type = null;
     let init = null;
     if (this.eat(':')) type = this.type();
@@ -363,6 +405,7 @@ class Parser {
   constDecl() {
     this.expect('const');
     const nameTok = this.ident('a constant name');
+    this.owner = nameTok.text;
     let type = null;
     if (this.eat(':')) type = this.type();
     if (!this.is('=')) throw this.error(`constant '${nameTok.text}' needs a value: const ${nameTok.text} = ...;`);
@@ -510,7 +553,9 @@ class Parser {
     }
     if (this.is('{')) return this.block();
     if (this.is('match')) return this.match(true);
-    if (this.is('fn')) throw this.error('functions must be declared at top level, not inside other functions');
+    if (this.is('fn') && this.peek(1).kind === 'ident') {
+      throw this.error('functions must be declared at top level, not inside other functions', this.peek(), `or, as a value without a name: let ${this.peek(1).text} = fn(...) { ... };`);
+    }
     if (this.is('const')) throw this.error("'const' declarations must be at top level; use 'let' inside functions");
     if (this.is('struct')) throw this.error('structs must be declared at top level');
     if (this.is('enum')) throw this.error('enums must be declared at top level');
@@ -1270,6 +1315,7 @@ class Parser {
           throw this.error("'if' is a statement in Kiln; for a conditional value use 'cond ? a : b'");
         }
         if (t.text === 'match') return this.match(false);
+        if (t.text === 'fn') return this.lambda();
         break;
       case 'punct':
         if (t.text === '(') {

@@ -102,6 +102,7 @@ class Checker {
     this.errors = [];
     this.top = new Map();
     this.funcs = [];
+    this.siteLocals = new Map(); // a function written as a value -> the locals where it's written
     this.globals = [];
     this.arrays = [];
     this.consts = [];
@@ -323,6 +324,7 @@ class Checker {
   }
 
   fnLine(f) {
+    if (f.decl?.anonymous) return `fn${signatureText('', f.params.map((p) => `${p.name}: ${p.type}`), f.ret)}`;
     if (f.isOperator) return `fn ${this.methodSignature({ ...f, name: `${f.owner.name}.${f.op}` })}`;
     if (f.methodName) return `fn ${this.methodSignature(f)}`;
     return `fn ${signatureText(f.name, f.params.map((p) => `${p.name}: ${p.type}`), f.ret)}`;
@@ -392,7 +394,9 @@ class Checker {
       else if (sym.kind === 'global') this.resolveGlobal(sym);
       else if (sym.kind === 'array') this.resolveArray(sym);
     }
-    for (const fn of this.funcs) this.checkFn(fn);
+    // a function written as a value after the code it's in, which says what locals it can't see
+    for (const fn of this.funcs) if (!fn.decl.anonymous) this.checkFn(fn);
+    for (const fn of this.funcs) if (fn.decl.anonymous) this.checkFn(fn);
     this.origin = 'user';
     this.checkEntryPoints();
   }
@@ -546,6 +550,11 @@ class Checker {
   }
 
   unknownType(node, params = []) {
+    if (this.inside?.decl?.outerTypes?.includes(node.name)) {
+      this.err(`'${node.name}' is a type parameter of the function this one is written in, and a function written as a value can't use it`, node.span,
+        `declare it at the top level: fn name<${node.name}>(...) { ... }`);
+      return;
+    }
     const names = [...SCALARS, ...VECTORS, ...params, ...(this.typeEnv?.keys() ?? []),
       ...[...this.top.values()].filter((x) => x.kind === 'struct' || x.kind === 'enum').map((x) => x.name)];
     const s = suggest(node.name, names);
@@ -1315,7 +1324,7 @@ class Checker {
     sym.paramLeafCount = sym.locals.length;
     this.block(sym.decl.body);
     if (sym.ret !== 'void' && sym.ret !== 'error' && !returns(sym.decl.body)) {
-      this.err(`function '${sym.name}' must return ${article(sym.ret)} on every path`, sym.decl.endSpan,
+      this.err(`${sym.decl.anonymous ? 'this function' : `function '${sym.name}'`} must return ${article(sym.ret)} on every path`, sym.decl.endSpan,
         `add 'return <${sym.ret}>;' before the closing brace`);
     }
     this.fn = null;
@@ -1616,6 +1625,12 @@ class Checker {
       this.err(`'${name}' is built in, so it can't be used as a value`, span, wrap ? `call it, or wrap it in a function of your own: ${wrap}` : 'call it, or wrap the call in a function of your own');
       return;
     }
+    if (this.fn?.decl?.anonymous && this.siteLocals.get(this.fn.name)?.has(name)) {
+      const what = name === 'self' ? "'self' belongs to the method" : `'${name}' is a local of the function`;
+      this.err(`${what} this one is written in, and Kiln has no closures`, span,
+        `pass it in as a parameter, or keep it in a global`);
+      return;
+    }
     const v = this.variantOwner(name);
     const s = v ? `${v.name}.${name}` : suggest(name, [...this.visibleNames(), ...Object.keys(INTRINSICS), ...SPECIAL, ...Object.keys(IMPORTS)]);
     this.err(`unknown name '${name}'`, span, s ? `did you mean '${s}'?` : undefined);
@@ -1659,6 +1674,15 @@ class Checker {
           return 'error';
         }
         if (!e.name.includes('#')) this.hover(e.span, () => this.symText(sym), this.defOf(sym), this.valueOf(sym));
+        if (e.lambda && sym.kind === 'func') {
+          // fn(...) { ... } written here: its tip is on 'fn', and it can't see the locals around it
+          this.hover(e.span, () => this.fnLine(sym));
+          if (this.fn && !this.siteLocals.has(e.name)) {
+            const seen = new Set();
+            for (const scope of this.scopes) for (const [k, v] of scope) if (v.kind === 'local' && !k.includes('#')) seen.add(k);
+            this.siteLocals.set(e.name, seen);
+          }
+        }
         if (sym.generic) {
           const what = sym.kind === 'func' ? 'function' : sym.kind;
           this.err(`'${sym.name}' is a generic ${what}, so it can't be used as a value`, e.span,
@@ -2335,7 +2359,7 @@ class Checker {
         this.err(`functions can't be called in constant expressions`, e.span);
         return 'error';
       }
-      this.checkArgs(e, sym.params.map((p) => p.type), signatureText(name, sym.params.map((p) => `${p.name}: ${p.type}`), sym.ret));
+      this.checkArgs(e, sym.params.map((p) => p.type), signatureText(sym.decl.anonymous ? 'fn' : name, sym.params.map((p) => `${p.name}: ${p.type}`), sym.ret));
       this.fn.calls.add(sym);
       e.sym = sym;
       this.hover(e.calleeSpan, () => this.fnText(sym), this.defOf(sym), sym.ret);
@@ -2566,11 +2590,12 @@ class Checker {
 
   checkArgs(e, params, sigText, types = null) {
     types ??= e.args.map((a, i) => this.expr(a, params[i]));
+    const who = e.callee.includes('#') ? 'this function' : `'${e.callee}'`;
     if (types.length !== params.length) {
-      this.err(`'${e.callee}' takes ${params.length} argument${params.length === 1 ? '' : 's'} but ${types.length} ${types.length === 1 ? 'was' : 'were'} given`, e.span, `signature: ${sigText}`);
+      this.err(`${who} takes ${params.length} argument${params.length === 1 ? '' : 's'} but ${types.length} ${types.length === 1 ? 'was' : 'were'} given`, e.span, `signature: ${sigText}`);
       return;
     }
-    e.args.forEach((a, i) => this.coerce(a, types[i], params[i], `argument ${i + 1} of '${e.callee}'`));
+    e.args.forEach((a, i) => this.coerce(a, types[i], params[i], `argument ${i + 1} of ${who}`));
   }
 
   printCall(e) {
