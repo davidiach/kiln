@@ -73,8 +73,10 @@ function calleeText(e) {
   return 'function value';
 }
 
-export function check(units) {
+/** options.hovers: record what each name in the user's code is, for hoverInfo(). */
+export function check(units, options = {}) {
   const c = new Checker();
+  if (options.hovers) c.hoverLog = [];
   c.run(units);
   return c;
 }
@@ -89,6 +91,7 @@ export function satTrunc(v) {
 
 class Checker {
   constructor() {
+    this.hoverLog = null; // [{ span, text: () => string, inst }] when hovers are asked for
     this.errors = [];
     this.top = new Map();
     this.funcs = [];
@@ -110,6 +113,7 @@ class Checker {
     this.generics = []; // generic structs, enums and functions: templates for their instances
     this.tuples = new Map(); // '(int, float)' -> the tuple type: one per list of element types
     this.typeEnv = null; // type parameter -> type, inside an instance of a generic
+    this.inside = null; // the symbol whose signature or fields are being resolved (see within)
     this.note = null; // which instance is being checked, for its errors
     // How far run() has got: 1 types resolve, 2 impls declared, 3 signatures known,
     // 4 operators checked. An instance made later catches up on the steps it missed.
@@ -128,6 +132,102 @@ class Checker {
     this.errors.push(e);
   }
 
+  /**
+   * Note what the name at `span` is. `text` runs once checking is done, so
+   * types are final. Only the user's code is recorded; names the parser made
+   * up (tuple#1) never are.
+   */
+  hover(span, text) {
+    if (!this.hoverLog || !span || this.origin !== 'user') return;
+    const at = this.inside ?? this.fn; // a generic's signature or fields (made on demand), or a function body
+    const inst = at && (at.template || at.owner?.template) ? at.name : null;
+    this.hoverLog.push({ span, text, inst });
+  }
+
+  /**
+   * [{ start, end, line, col, text }] for the user's code, one per span. Where
+   * a generic's copies see different types, each line names its copy.
+   */
+  hoverInfo() {
+    const bySpan = new Map();
+    for (const h of this.hoverLog ?? []) {
+      let text;
+      try {
+        text = h.text();
+      } catch {
+        continue; // something that didn't check: nothing to say
+      }
+      if (!text || /(^|[\s(<[,:])error([\s)>\],;]|$)/.test(text)) continue; // something didn't check
+      const key = `${h.span.start}:${h.span.end}`;
+      if (!bySpan.has(key)) bySpan.set(key, { span: h.span, seen: new Map() });
+      const { seen } = bySpan.get(key);
+      if (!seen.has(text)) seen.set(text, h.inst);
+    }
+    return [...bySpan.values()]
+      .map(({ span, seen }) => {
+        const width = Math.max(...[...seen.keys()].map((t) => t.length));
+        const lines = [...seen].map(([text, inst]) => (seen.size > 1 && inst ? `${text.padEnd(width)}    (in ${inst})` : text));
+        return { start: span.start, end: span.end, line: span.line, col: span.col, text: lines.join('\n') };
+      })
+      .sort((a, b) => a.start - b.start);
+  }
+
+  /** What a name refers to, as a line of Kiln. */
+  symText(sym) {
+    switch (sym.kind) {
+      case 'local':
+        if (sym.isSelf) return `self: ${sym.type}`;
+        return `${sym.isParam ? 'param' : sym.mutable ? 'var' : 'let'} ${sym.name}: ${sym.type}`;
+      case 'const': {
+        const v = sym.value;
+        const shown = typeof v === 'boolean' || (typeof v === 'number' && sym.type !== 'float') ? ` = ${v}`
+          : typeof v === 'number' ? ` = ${Number.isInteger(v) ? v.toFixed(1) : v}` : '';
+        return `const ${sym.name}: ${sym.type}${shown}`;
+      }
+      case 'global':
+        return `var ${sym.name}: ${sym.type}`;
+      case 'array':
+        return `${sym.mutable ? 'var' : 'let'} ${sym.name}: [${sym.elem}; ${sym.size}]`;
+      case 'func':
+        return this.fnText(sym);
+      case 'struct':
+      case 'enum':
+        return this.typeDef(sym);
+    }
+    return null;
+  }
+
+  fnText(f) {
+    if (f.isOperator) return `fn ${this.methodSignature({ ...f, name: `${f.owner.name}.${f.op}` })}`;
+    if (f.methodName) return `fn ${this.methodSignature(f)}`;
+    return `fn ${signatureText(f.name, f.params.map((p) => `${p.name}: ${p.type}`), f.ret)}`;
+  }
+
+  /** struct Vec2 { x: float, y: float },  enum Option<int> { None, Some(int) } */
+  typeDef(S) {
+    if (S.generic) {
+      const d = S.decl;
+      const tps = `${S.name}<${S.typeParams.join(', ')}>`;
+      if (S.kind === 'func') return this.templateFnText(tps, d);
+      if (S.kind === 'struct') return `struct ${tps} { ${d.fields.map((f) => `${f.name}: ${typeText(f.type)}`).join(', ')} }`;
+      const vs = d.variants.map((v) => (v.fields.length ? `${v.name}(${v.fields.map((f) => (f.unnamed ? typeText(f.type) : `${f.name}: ${typeText(f.type)}`)).join(', ')})` : v.name));
+      return `enum ${tps} { ${vs.join(', ')} }`;
+    }
+    if (S.kind === 'struct') return `struct ${S.name} { ${S.fields.map((f) => `${f.name}: ${f.type}`).join(', ')} }`;
+    const vs = S.variants.map((v) => this.variantShape(v));
+    return `enum ${S.name} { ${vs.length > 8 ? [...vs.slice(0, 7), '...'].join(', ') : vs.join(', ')} }`;
+  }
+
+  /** fn first<T>(xs: [T]) -> Option<T>, from a generic function's or method's syntax. */
+  templateFnText(name, d) {
+    const self = d.self ? [d.self === 'var' ? 'var self' : 'self'] : [];
+    return `fn ${signatureText(name, [...self, ...d.params.map((p) => `${p.name}: ${typeText(p.type)}`)], d.ret ? typeText(d.ret) : 'void')}`;
+  }
+
+  variantShape(v) {
+    return v.fields.length ? `${v.name}(${v.fields.map((f) => (f.unnamed ? `${f.type}` : `${f.name}: ${f.type}`)).join(', ')})` : v.name;
+  }
+
   run(units) {
     for (const { ast, origin } of units) {
       this.origin = origin;
@@ -137,14 +237,17 @@ class Checker {
     for (const G of this.generics) {
       this.origin = G.origin;
       this.checkTemplate(G);
+      this.hover(G.decl.nameSpan, () => this.typeDef(G));
     }
     for (const s of this.structs) {
       this.origin = s.origin;
       this.resolveStruct(s);
+      if (!s.template) this.hover(s.decl.nameSpan, () => this.typeDef(s));
     }
     for (const E of this.enums) {
       this.origin = E.origin;
       this.resolveEnum(E);
+      if (!E.template) this.hover(E.decl.nameSpan, () => this.typeDef(E));
     }
     for (const { item, origin } of this.impls) {
       this.origin = origin;
@@ -520,6 +623,10 @@ class Checker {
         if (sym === 'error') return 'error';
       }
     }
+    if (sym && (sym.kind === 'struct' || sym.kind === 'enum')) {
+      const span = node.args ? { ...node.span, end: node.span.start + node.name.length } : node.span;
+      this.hover(span, () => this.typeDef(sym));
+    }
     if (lazy && sym && (sym.kind === 'struct' || sym.kind === 'enum') && sym.state === 'busy') return sym;
     if (sym && sym.kind === 'struct') return this.resolveStruct(sym) ? sym : 'error';
     if (sym && sym.kind === 'enum') return this.resolveEnum(sym) ? sym : 'error';
@@ -529,14 +636,15 @@ class Checker {
 
   /** Run f with the type parameters (and error note) of `sym`, an instance of a generic, or none. */
   within(sym, f) {
-    const save = [this.typeEnv, this.note, this.origin];
+    const save = [this.typeEnv, this.note, this.origin, this.inside];
     this.typeEnv = sym.typeEnv ?? null;
     this.note = noteFor(sym);
     this.origin = sym.origin;
+    this.inside = sym;
     try {
       return f();
     } finally {
-      [this.typeEnv, this.note, this.origin] = save;
+      [this.typeEnv, this.note, this.origin, this.inside] = save;
     }
   }
 
@@ -719,6 +827,7 @@ class Checker {
         continue;
       }
       G.implMethods.set(m.name, { m, order, origin });
+      this.hover(m.nameSpan, () => this.templateFnText(`${G.name}<${G.typeParams.join(', ')}>.${m.name}`, m));
     }
   }
 
@@ -878,6 +987,7 @@ class Checker {
       sym.type = t;
       sym.value = d.init.constValue;
       sym.untyped = !d.type && t === 'int';
+      if (!sym.name.includes('#')) this.hover(d.span, () => this.symText(sym));
     });
     sym.state = 'done';
   }
@@ -905,6 +1015,7 @@ class Checker {
   resolveGlobal(sym) {
     this.inConstContext(sym.origin, () => {
       const d = sym.decl;
+      this.hover(d.span, () => this.symText(sym));
       let t = d.type ? this.valueType(d.type) : null;
       if (d.init) {
         const it = this.expr(d.init, t);
@@ -928,6 +1039,7 @@ class Checker {
   /** Resolve an array's type and size (on demand, so declaration order doesn't matter). */
   resolveArray(sym) {
     if (sym.state === 'done') return sym.elem !== 'error';
+    if (sym.state === 'pending') this.hover(sym.decl.span, () => this.symText(sym));
     if (sym.state === 'busy') {
       this.err(`the size of array '${sym.name}' depends on itself`, sym.decl.span);
       return false;
@@ -1038,6 +1150,7 @@ class Checker {
 
   checkFn(sym) {
     this.fn = sym;
+    this.inside = null;
     this.origin = sym.origin;
     this.typeEnv = sym.typeEnv ?? null;
     this.note = noteFor(sym);
@@ -1051,7 +1164,15 @@ class Checker {
       sym.paramSyms.push(self);
       first = 1;
     }
-    sym.decl.params.forEach((p, i) => sym.paramSyms.push(this.declareLocal(p.name, sym.params[first + i].type, false, false)));
+    sym.decl.params.forEach((p, i) => {
+      const ps = this.declareLocal(p.name, sym.params[first + i].type, false, false);
+      ps.isParam = true;
+      sym.paramSyms.push(ps);
+      this.hover(p.span, () => this.symText(ps));
+    });
+    if (sym.selfMode) this.hover(sym.decl.selfSpan, () => this.symText(sym.paramSyms[0]));
+    // a generic's copies share its name; the template says what it is (see typeDef)
+    if (!sym.template && !sym.owner?.template) this.hover(sym.decl.nameSpan, () => this.fnText(sym));
     sym.paramLeafCount = sym.locals.length;
     this.block(sym.decl.body);
     if (sym.ret !== 'void' && sym.ret !== 'error' && !returns(sym.decl.body)) {
@@ -1131,6 +1252,7 @@ class Checker {
         }
         t = this.checkUnpack(s, t);
         s.sym = this.declareLocal(s.name, t, s.mutable, false);
+        if (!s.name.includes('#')) this.hover(s.span, () => this.symText(s.sym));
         return;
       }
       case 'Assign':
@@ -1153,6 +1275,7 @@ class Checker {
         }
         this.scopes.push(new Map());
         s.sym = this.declareLocal(s.name, 'int', false, true);
+        this.hover(s.nameSpan, () => this.symText(s.sym));
         s.endLocal = this.declareLocal(`${s.name}.end`, 'int', false, true);
         this.scopes[this.scopes.length - 1].delete(`${s.name}.end`);
         this.loops++;
@@ -1166,6 +1289,7 @@ class Checker {
         let elem = 'error';
         const sym = s.iter.kind === 'Ident' ? this.lookup(s.iter.name) : null;
         if (sym && sym.kind === 'array') {
+          this.hover(s.iter.span, () => this.symText(sym));
           if (this.resolveArray(sym)) {
             this.fn.arrays.add(sym);
             s.iterArray = sym;
@@ -1179,6 +1303,7 @@ class Checker {
         elem = this.checkUnpack(s, elem, true);
         this.scopes.push(new Map());
         s.sym = this.declareLocal(s.name, elem, false, true);
+        if (!s.unpack) this.hover(s.nameSpan, () => this.symText(s.sym));
         s.itemsLocal = this.declareLocal(`${s.name}.items`, sliceOf(elem === 'error' ? 'int' : elem), false, true);
         s.indexLocal = this.declareLocal(`${s.name}.i`, 'int', false, true);
         this.scopes[this.scopes.length - 1].delete(`${s.name}.items`);
@@ -1227,6 +1352,7 @@ class Checker {
     if (tgt.kind === 'Ident') {
       const sym = this.lookup(tgt.name);
       tgt.sym = sym;
+      if (sym && !tgt.name.includes('#')) this.hover(tgt.span, () => this.symText(sym));
       if (!sym) {
         this.unknownName(tgt.name, tgt.span);
       } else if (sym.kind === 'local') {
@@ -1357,6 +1483,7 @@ class Checker {
           this.unknownName(e.name, e.span);
           return 'error';
         }
+        if (!e.name.includes('#')) this.hover(e.span, () => this.symText(sym));
         if (sym.generic) {
           const what = sym.kind === 'func' ? 'function' : sym.kind;
           this.err(`'${sym.name}' is a generic ${what}, so it can't be used as a value`, e.span,
@@ -1507,6 +1634,7 @@ class Checker {
             return 'error';
           }
           e.lane = lane;
+          this.hover(e.nameSpan, () => `lane ${e.name}: ${laneType(t)}    (of ${t})`);
           return laneType(t);
         }
         if (isEnum(t)) {
@@ -1532,6 +1660,9 @@ class Checker {
           return 'error';
         }
         e.fieldIndex = i;
+        if (!(e.target.kind === 'Ident' && e.target.name.includes('#'))) {
+          this.hover(e.nameSpan, () => (t.tuple ? `element ${e.name}: ${t.fields[i].type}    (of ${t})` : `field ${t.name}.${e.name}: ${t.fields[i].type}`));
+        }
         return t.fields[i].type;
       }
       case 'Index': {
@@ -1541,6 +1672,7 @@ class Checker {
         }
         const sym = e.target.kind === 'Ident' ? this.lookup(e.target.name) : null;
         if (sym && sym.kind === 'array') {
+          this.hover(e.target.span, () => this.symText(sym));
           e.sym = sym;
           e.indexKind = 'array';
           if (this.fn) {
@@ -1616,6 +1748,7 @@ class Checker {
         }
         this.fn.calls.add(u.sym);
         e.opMethod = u;
+        if (e.left.kind !== 'Placeholder') this.hover(e.opSpan, () => this.fnText(u.sym)); // not for '+='
         return u.negate || u.swap ? 'bool' : u.sym.ret;
       }
       return this.structBinary(e, lt, rt, bad);
@@ -1858,6 +1991,7 @@ class Checker {
     if (inst === 'error' || inst.state !== 'done') return 'error';
     this.checkArgs(e, inst.fields.map((f) => f.type), sig, types);
     e.ctor = inst;
+    this.hover(e.calleeSpan, () => this.typeDef(inst));
     return inst;
   }
 
@@ -1880,6 +2014,7 @@ class Checker {
     this.checkArgs(e, inst.params.map((p) => p.type), sig, types);
     this.fn.calls.add(inst);
     e.sym = inst;
+    this.hover(e.calleeSpan, () => this.fnText(inst));
     return inst.ret;
   }
 
@@ -1940,6 +2075,7 @@ class Checker {
     this.fn.calls.add(m);
     e.method = m;
     e.isStatic = true;
+    this.hover(e.nameSpan, () => this.fnText(m));
     return m.ret;
   }
 
@@ -1999,6 +2135,7 @@ class Checker {
     if (sym && sym.kind === 'struct') {
       this.checkArgs(e, sym.fields.map((f) => f.type), signatureText(name, sym.fields.map((f) => `${f.name}: ${f.type}`), name));
       e.ctor = sym;
+      this.hover(e.calleeSpan, () => this.typeDef(sym));
       return sym;
     }
     if (sym && sym.kind === 'enum') {
@@ -2020,6 +2157,7 @@ class Checker {
       this.checkArgs(e, sym.params.map((p) => p.type), signatureText(name, sym.params.map((p) => `${p.name}: ${p.type}`), sym.ret));
       this.fn.calls.add(sym);
       e.sym = sym;
+      this.hover(e.calleeSpan, () => this.fnText(sym));
       return sym.ret;
     }
     if (name === 'print') return this.printCall(e);
@@ -2034,6 +2172,7 @@ class Checker {
         return 'error';
       }
       this.checkArgs(e, sig.params, signatureText(name, sig.params, sig.ret));
+      this.hover(e.calleeSpan, () => `fn ${signatureText(name, sig.params, sig.ret)}    (built in)`);
       if (this.fn) this.fn.imports.add(name);
       if (name === 'key_down' && this.fn) {
         // which keys the program reads, so a page can offer buttons for them on touch screens
@@ -2095,6 +2234,7 @@ class Checker {
     }
     this.checkArgs(e, v.fields.map((f) => f.type), signatureText(e.callee, v.fields.map((f) => (f.unnamed ? `${f.type}` : `${f.name}: ${f.type}`)), E.name), types);
     e.variant = { E, v };
+    this.hover(e.nameSpan, () => `${E.name}.${this.variantShape(v)}`);
     return E;
   }
 
@@ -2118,6 +2258,7 @@ class Checker {
       return 'error';
     }
     e.variant = { E, v };
+    this.hover(e.nameSpan, () => `${E.name}.${v.name}`);
     return E;
   }
 
@@ -2187,6 +2328,7 @@ class Checker {
         this.fn.calls.add(m);
         e.method = m;
         e.isStatic = true;
+        this.hover(e.nameSpan, () => this.fnText(m));
         return m.ret;
       }
     }
@@ -2222,6 +2364,7 @@ class Checker {
     this.checkArgs(e, m.params.slice(1).map((p) => p.type), this.methodSignature(m));
     this.fn.calls.add(m);
     e.method = m;
+    this.hover(e.nameSpan, () => this.fnText(m));
     return m.ret;
   }
 
@@ -2356,6 +2499,7 @@ class Checker {
     if (a.kind === 'Ident') {
       const sym = this.lookup(a.name);
       if (sym && sym.kind === 'array') {
+        this.hover(a.span, () => this.symText(sym));
         if (!this.resolveArray(sym)) return 'error';
         e.lenOf = sym;
         return 'int';
@@ -2387,6 +2531,7 @@ class Checker {
     }
     e.builtin = 'intrinsic';
     e.overload = match;
+    this.hover(e.calleeSpan, () => `fn ${signatureText(e.callee, match[0], match[1])}    (built in)`);
     return match[1];
   }
 
@@ -2597,7 +2742,10 @@ class Checker {
         // The value has no usable type, but its arms' names still exist: no "unknown name" errors.
         for (const p of alts) for (const n of patternNames(p)) arm.bindings.push({ name: n.name, type: 'error', leaves: [], span: n.span });
       }
-      for (const b of arm.bindings) b.sym = this.declareLocal(b.name, b.type, false, false);
+      for (const b of arm.bindings) {
+        b.sym = this.declareLocal(b.name, b.type, false, false);
+        this.hover(b.span, () => this.symText(b.sym));
+      }
       if (arm.guard) this.cond(arm.guard, 'match guard');
       if (asExpr) types.push(this.expr(arm.body, want ?? types.find(isAggregate)));
       else if (arm.body.kind === 'Block') this.block(arm.body);
@@ -2791,6 +2939,7 @@ class Checker {
         const sug = suggest(name, names);
         return fail(`${t.name} has no variant '${name}'`, sug ? `did you mean '${sug}'?` : `its variants are: ${names.join(', ')}; _ matches anything`);
       }
+      this.hover(p.nameSpan, () => `${t.name}.${this.variantShape(v)}`);
       const types = v.fields.map((f) => f.type);
       if (p.args === null) return { k: 'ctor', c: v.tag, args: types.map(() => ANY) };
       if (!types.length) return fail(`${t.name}.${v.name} has no fields`, `write just ${v.name}`);
@@ -2799,6 +2948,7 @@ class Checker {
     }
     if (isStruct(t)) {
       if (p.args !== null && p.path.length === 1 && name === (t.baseName ?? t.name)) {
+        this.hover(p.nameSpan, () => this.typeDef(t));
         const args = this.fieldPatterns(p, t.name, t.fields, (i) => leafRange(t.fieldLeaf[i], leafCount(t.fields[i].type)).map((j) => leaves[j]), cx);
         return args ? { k: 'ctor', c: 0, args } : ANY;
       }
@@ -2819,6 +2969,7 @@ class Checker {
           return ANY;
         }
         if (sym.type !== t) return fail(`'${sym.name}' is ${article(sym.type)}, but ${subject}`);
+        this.hover(p.nameSpan, () => this.symText(sym));
         const v = +sym.value;
         return { k: 'ints', cases: [[v, v]] };
       }

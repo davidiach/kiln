@@ -672,6 +672,7 @@ class Parser {
         last = this.ident('a variant name');
         path.push(last.text);
       }
+      const nameSpan = last;
       if (path.length === 1 && (this.is('..') || this.is('..='))) return this.maybeRange({ name: t.text, span: t }, t);
       let args = null;
       let rest = false;
@@ -692,7 +693,7 @@ class Parser {
         }
         last = this.expect(')', 'to close the pattern');
       }
-      return { kind: 'PName', path, args, rest, span: join(t, last) };
+      return { kind: 'PName', path, args, rest, span: join(t, last), nameSpan };
     }
     throw this.error(`expected a pattern, found ${this.describe(t)}`, t,
       'patterns are numbers (1), ranges (1..=5), true / false, enum variants (Circle(c, r)), structs (Vec2(x, y)) or _ for anything else');
@@ -736,7 +737,7 @@ class Parser {
       const hi = this.patternInt();
       return { kind: 'PRange', lo, hi, inclusive, span: join(first, hi.span) };
     }
-    if (lo.name !== undefined) return { kind: 'PName', path: [lo.name], args: null, rest: false, span: lo.span };
+    if (lo.name !== undefined) return { kind: 'PName', path: [lo.name], args: null, rest: false, span: lo.span, nameSpan: lo.span };
     return { kind: 'PInt', value: lo.value, span: lo.span };
   }
 

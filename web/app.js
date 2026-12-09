@@ -160,12 +160,14 @@ function doCompile() {
     // The name shows up in the source map, i.e. in the browser's devtools.
     // exportState: live edits can hand the program's state to the new version.
     // profile: while the Profile tab is open, statements count their runs.
-    r = compile(src, { filename: $('#filename').textContent || 'program.kiln', exportState: true, profile: activeTab === 'profile' });
+    // hovers: what each name is, shown when the mouse rests on it in the editor.
+    r = compile(src, { filename: $('#filename').textContent || 'program.kiln', exportState: true, profile: activeTab === 'profile', hovers: true });
   } catch (e) {
     r = { ok: false, errors: [{ message: `internal compiler error: ${e.message}`, span: { line: 1, col: 1, start: 0, end: 0 } }] };
     console.error(e);
   }
   lastResult = r;
+  editor.setHovers(r.hovers, src);
   runtimeError = null;
   if (r.ok) {
     lastGood = r;

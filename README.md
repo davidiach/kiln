@@ -222,6 +222,32 @@ again print nothing and make no sound.
 
 Every program can be rewound, without changes to the program: see [How it works](#how-it-works).
 
+### Hover to see types
+
+Rest the mouse on a name in the editor and a tip says what it is, in Kiln:
+
+```
+let dx: int
+field Vec2.x: float
+const COLS: int = 32
+fn find<Cell>(r: Ring<Cell>, x: Cell) -> Option<int>
+fn C2.*(self, o: C2) -> C2
+```
+
+That works for variables, parameters, constants, globals and arrays, wherever they're declared or used; for
+functions, methods and built-ins at each call (a built-in shows the overload it picked: `min(1, 2)` is
+`fn min(int, int) -> int`); for fields, tuple elements and vector lanes; for struct and enum names, variants in values
+and in patterns, and for an operator defined in an `impl` where it's used. Inside a generic, a name can have a
+different type in each copy the program uses, so the tip lists them all:
+
+```
+param xs: [Cell]    (in first<Cell>)
+param xs: [Dir]     (in first<Dir>)
+```
+
+Tips come from the last compile, which runs as you type, so they work while the program has errors too, except on
+what the errors are about.
+
 ## A taste
 
 ```rust
@@ -1091,6 +1117,11 @@ A few details I enjoyed:
   stay in scope until the block ends. The checker marks the `_` arm the rewrite adds, so when it can never run the
   error says the pattern always matches instead of pointing at an arm nobody wrote. A match with one arm and no guard
   (`let Vec2(x, y) = v;`) binds the names to the value's locals and runs the arm, with no block around it.
+- **Hovers are recorded while checking.** With `compile(src, { hovers: true })`, the checker notes each name it
+  resolves in your code: its span, the copy of a generic it was checking, and a function that writes the tip. The
+  tips are written once checking is over, when every type is final, and spans seen in several copies get one line per
+  copy. Names the parser made up, and anything whose type is an error, are left out. It's off by default, so `kiln`
+  and exported pages don't pay for it; in the playground it adds a millisecond or two to compiling snake.
 - **Traps know where they came from.** Bounds and division checks call an imported `__trap(site, value)`; the site
   indexes a table the compiler emits, so the runtime can say *which* array, *what* index and *which line*.
 - **Source maps.** Codegen records the Kiln statement behind every instruction. Inlined code keeps the line of the
@@ -1135,7 +1166,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 340 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 346 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```

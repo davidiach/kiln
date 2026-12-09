@@ -40,20 +40,26 @@ export function compile(source, options = {}) {
     preludeTokens ??= lex(PRELUDE);
     const preludeAst = parse(preludeTokens);
     const ast = parse(lex(source));
-    const ck = check([
-      { ast: preludeAst, origin: 'prelude' },
-      { ast, origin: 'user' },
-    ]);
+    const ck = check(
+      [
+        { ast: preludeAst, origin: 'prelude' },
+        { ast, origin: 'user' },
+      ],
+      { hovers: options.hovers },
+    );
+    // what each name is, for the editor: also when there are errors, since that's when it helps most
+    const hovers = options.hovers ? ck.hoverInfo() : undefined;
     if (ck.errors.length) {
       const internal = ck.errors.find((e) => e.origin === 'prelude');
       if (internal) throw new Error(`internal error in prelude: ${formatError(internal, PRELUDE, 'prelude.kiln')}`);
       const errors = [...ck.errors].sort((a, b) => a.span.start - b.span.start);
-      return { ok: false, errors, time: now() - t0 };
+      return { ok: false, errors, hovers, time: now() - t0 };
     }
     const out = generate(ck, { user: source, prelude: PRELUDE }, options);
     return {
       ok: true,
       ...out,
+      hovers,
       entry: {
         main: !!ck.main,
         frame: !!ck.frame,

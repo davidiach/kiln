@@ -1,5 +1,6 @@
 // A small code editor: a transparent <textarea> on top of a highlighted
-// <pre>, with line numbers, auto-indent and error underlines.
+// <pre>, with line numbers, auto-indent, error underlines, and a tooltip
+// saying what the name under the mouse is.
 
 import { highlightKiln } from './highlight.js';
 
@@ -80,11 +81,110 @@ export function createEditor(root, { onChange, onRun }) {
     ta.setSelectionRange(s, s + lines.join('\n').length);
   }
 
+  // ---- hovering a name shows what it is: a variable's type, a function's signature
+  const tip = document.createElement('div');
+  tip.className = 'hover-tip';
+  tip.setAttribute('role', 'tooltip');
+  tip.hidden = true;
+  root.querySelector('.code').append(tip);
+  let hovers = []; // [{ start, end, line, col, text }], sorted by start
+  let hoverSource = null; // the source they describe; once the text changes they're stale
+  let lineStarts = [];
+  let hoverTimer = 0;
+  let shownHover = null;
+  let metrics = null;
+
+  function measure() {
+    const cs = getComputedStyle(ta);
+    const probe = document.createElement('span');
+    probe.textContent = 'x'.repeat(64);
+    code.append(probe);
+    const charW = probe.getBoundingClientRect().width / 64;
+    probe.remove();
+    return { charW, lineH: parseFloat(cs.lineHeight) || 20, padL: parseFloat(cs.paddingLeft) || 0, padT: parseFloat(cs.paddingTop) || 0 };
+  }
+
+  /** The offset in the source of the character under the mouse, or -1. */
+  function offsetAt(clientX, clientY) {
+    if (ta.value !== hoverSource) return -1;
+    metrics ??= measure();
+    const r = ta.getBoundingClientRect();
+    const x = clientX - r.left - metrics.padL + ta.scrollLeft;
+    const y = clientY - r.top - metrics.padT + ta.scrollTop;
+    const line = Math.floor(y / metrics.lineH);
+    if (x < 0 || y < 0 || line >= lineStarts.length) return -1;
+    const start = lineStarts[line];
+    const end = line + 1 < lineStarts.length ? lineStarts[line + 1] - 1 : hoverSource.length;
+    const want = Math.floor(x / metrics.charW);
+    let colAt = 0;
+    for (let i = start; i < end; i++) {
+      const w = hoverSource[i] === '\t' ? 2 - (colAt % 2) : 1; // tab-size: 2
+      if (want < colAt + w) return i;
+      colAt += w;
+    }
+    return -1;
+  }
+
+  function hoverAt(offset) {
+    if (offset < 0) return null;
+    let lo = 0;
+    let hi = hovers.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (hovers[mid].end <= offset) lo = mid + 1;
+      else if (hovers[mid].start > offset) hi = mid - 1;
+      else return hovers[mid];
+    }
+    return null;
+  }
+
+  function hideTip() {
+    clearTimeout(hoverTimer);
+    tip.hidden = true;
+    shownHover = null;
+  }
+
+  function showTip(h) {
+    shownHover = h;
+    tip.textContent = h.text;
+    tip.hidden = false;
+    metrics ??= measure();
+    const box = tip.parentElement.getBoundingClientRect();
+    const line = hoverSource.slice(0, h.start).split('\n').length - 1;
+    const col = h.start - lineStarts[line];
+    let left = metrics.padL + col * metrics.charW - ta.scrollLeft;
+    let top = metrics.padT + (line + 1) * metrics.lineH - ta.scrollTop + 4;
+    const w = tip.offsetWidth;
+    const tall = tip.offsetHeight;
+    // below the name, or above it if there's no room, and inside the editor
+    if (top + tall > box.height - 4) top = Math.max(4, top - metrics.lineH - tall - 8);
+    left = Math.max(4, Math.min(left, box.width - w - 4));
+    tip.style.left = `${left}px`;
+    tip.style.top = `${top}px`;
+  }
+
+  ta.addEventListener('mousemove', (e) => {
+    if (!hovers.length || e.buttons) return;
+    const at = offsetAt(e.clientX, e.clientY);
+    if (shownHover && at >= shownHover.start && at < shownHover.end) return;
+    hideTip();
+    hoverTimer = setTimeout(() => {
+      const h = hoverAt(offsetAt(e.clientX, e.clientY));
+      if (h) showTip(h);
+    }, 300);
+  });
+  for (const ev of ['mouseleave', 'mousedown', 'keydown', 'blur']) ta.addEventListener(ev, hideTip);
+  addEventListener('resize', () => (metrics = null));
+
   ta.addEventListener('input', () => {
+    hideTip();
     render();
     onChange?.(ta.value);
   });
-  ta.addEventListener('scroll', sync);
+  ta.addEventListener('scroll', () => {
+    hideTip();
+    sync();
+  });
 
   ta.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
@@ -145,6 +245,14 @@ export function createEditor(root, { onChange, onRun }) {
     setHeat(h) {
       heat = h;
       paintHeat();
+    },
+    /** What the names in `source` are, from compile(source, { hovers: true }). */
+    setHovers(list, source) {
+      hideTip();
+      hovers = list ?? [];
+      hoverSource = source;
+      lineStarts = [0];
+      for (let i = 0; i < source.length; i++) if (source[i] === '\n') lineStarts.push(i + 1);
     },
     /** errors: [{ start, end, line }] */
     setErrors(errors) {

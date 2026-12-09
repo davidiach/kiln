@@ -254,6 +254,21 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   outline: none;
 }
 .code textarea::selection { background: var(--sel); color: transparent; }
+.hover-tip {
+  position: absolute;
+  z-index: 5;
+  max-width: min(560px, calc(100% - 8px));
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--ink);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+  font: 12.5px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
 .k { color: var(--k); font-weight: 600; }
 .t { color: var(--t); }
 .n { color: var(--n); }
