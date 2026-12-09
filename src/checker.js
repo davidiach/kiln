@@ -24,6 +24,32 @@ const MAX_MEMORY = 64 * 1024 * 1024;
 const INT_MIN = -2147483648;
 const INT_MAX = 2147483647;
 
+// How many differently typed copies one generic struct, enum or function may have.
+const MAX_INSTANCES = 64;
+
+/** A type annotation written out as in the source: Box<int>, [T], fn(T) -> bool. */
+export function typeText(n) {
+  switch (n.kind) {
+    case 'TypeName':
+      return n.args ? `${n.name}<${n.args.map(typeText).join(', ')}>` : n.name;
+    case 'SliceType':
+      return `[${typeText(n.elem)}]`;
+    case 'ArrayType':
+      return `[${typeText(n.elem)}; ...]`;
+    case 'FnType':
+      return `fn(${n.params.map(typeText).join(', ')})${n.ret ? ` -> ${typeText(n.ret)}` : ''}`;
+  }
+  return '?';
+}
+
+/** The type node G<T, U> for a generic's own parameters, to match an expected type against. */
+const selfTypeNode = (G) => ({ kind: 'TypeName', name: G.name, args: G.typeParams.map((p) => ({ kind: 'TypeName', name: p })) });
+
+/** 'in Box<int>.get': which instance an error was found in. */
+const noteFor = (sym) => (sym.typeEnv ? `in ${sym.name.length > 60 ? `${sym.name.slice(0, 57)}...` : sym.name}` : null);
+
+const listWords = (xs) => (xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
 /** The constant value of a function: one object per function, so === compares them. */
 export const fnRefValue = (sym) => (sym.refValue ??= { fnRef: sym });
 
@@ -79,10 +105,22 @@ class Checker {
     this.audio = null;
     this.fnSigs = new Map(); // function type name -> { params, ret }
     this.fnRefs = new Set(); // functions used as values outside any function
+    this.generics = []; // generic structs, enums and functions: templates for their instances
+    this.typeEnv = null; // type parameter -> type, inside an instance of a generic
+    this.note = null; // which instance is being checked, for its errors
+    // How far run() has got: 1 types resolve, 2 impls declared, 3 signatures known,
+    // 4 operators checked. An instance made later catches up on the steps it missed.
+    this.stage = 0;
   }
 
   err(msg, span, hint) {
+    // Each instance of a generic checks the same code again: say a mistake once,
+    // and inside instances once per spot, even if the types in the message differ.
+    const same = (x) => x.span?.start === span.start && (x.message === msg || (this.note && x.inInstance && x.span.end === span.end));
+    if (span && this.errors.some(same)) return;
+    if (this.note) hint = hint ? `${hint} (${this.note})` : this.note;
     const e = new CompileError(msg, span, hint);
+    e.inInstance = !!this.note;
     e.origin = this.origin;
     this.errors.push(e);
   }
@@ -91,6 +129,11 @@ class Checker {
     for (const { ast, origin } of units) {
       this.origin = origin;
       for (const item of ast.items) this.declare(item, origin);
+    }
+    this.stage = 1;
+    for (const G of this.generics) {
+      this.origin = G.origin;
+      this.checkTemplate(G);
     }
     for (const s of this.structs) {
       this.origin = s.origin;
@@ -104,14 +147,15 @@ class Checker {
       this.origin = origin;
       this.declareImpl(item, origin);
     }
-    for (const f of this.funcs) {
-      this.origin = f.origin;
-      this.resolveSignature(f);
-    }
+    this.stage = 2;
+    for (const G of this.generics) for (const inst of G.instances.values()) this.instanceMethods(inst);
+    for (const f of this.funcs) this.resolveSignature(f);
+    this.stage = 3;
     for (const S of [...this.structs, ...this.enums]) {
       this.origin = S.origin;
       this.checkOperators(S);
     }
+    this.stage = 4;
     for (const sym of this.top.values()) {
       this.origin = sym.origin;
       if (sym.kind === 'const') this.resolveConst(sym);
@@ -150,7 +194,10 @@ class Checker {
       return;
     }
     let sym;
-    if (item.kind === 'Fn') {
+    if (item.typeParams) {
+      sym = this.declareGeneric(item, origin);
+      if (!sym) return;
+    } else if (item.kind === 'Fn') {
       sym = {
         kind: 'func', name, decl: item, origin, exported: item.exported,
         calls: new Set(), imports: new Set(), globals: new Set(), arrays: new Set(),
@@ -187,6 +234,237 @@ class Checker {
     this.top.set(name, sym);
   }
 
+  /**
+   * struct Box<T>, enum Option<T>, fn first<T>(...): a template. Each use
+   * with different types makes an instance, a plain struct, enum or function
+   * with the types filled in (Box<int>, first<float>), checked and compiled
+   * like one written by hand.
+   */
+  declareGeneric(item, origin) {
+    const name = item.name;
+    for (const p of item.typeParams) {
+      if (SCALARS.includes(p.name) || isVector(p.name)) {
+        this.err(`'${p.name}' is a built-in type, so it can't name a type parameter`, p.span, 'type parameters are usually single capital letters: T, U');
+        return null;
+      }
+    }
+    if (item.kind === 'Fn' && ['main', 'frame', 'audio'].includes(name)) {
+      this.err(`'${name}' can't have type parameters`, item.nameSpan, 'it is called by the runtime, which has no types to give it');
+      return null;
+    }
+    if (item.kind === 'Fn' && item.exported) {
+      this.err(`exported function '${name}' can't have type parameters`, item.nameSpan, 'export a plain function that calls it with the types you need');
+    }
+    const sym = {
+      kind: item.kind === 'Fn' ? 'func' : item.kind.toLowerCase(), generic: true, name, decl: item, origin,
+      typeParams: item.typeParams.map((p) => p.name), instances: new Map(),
+      implMethods: new Map(), implOps: [], methods: new Map(), operators: [], fields: [], variants: [],
+      toString() {
+        return this.name;
+      },
+    };
+    this.generics.push(sym);
+    return sym;
+  }
+
+  /** Look over a generic's types once, so mistakes show even before it is used. */
+  checkTemplate(G) {
+    const d = G.decl;
+    const nodes = d.kind === 'Struct' ? d.fields.map((f) => f.type)
+      : d.kind === 'Enum' ? d.variants.flatMap((v) => v.fields.map((f) => f.type))
+      : [...d.params.map((p) => p.type), ...(d.ret ? [d.ret] : [])];
+    for (const n of nodes) this.checkTypeNode(n, G.typeParams);
+  }
+
+  checkTypeNode(n, params) {
+    if (n.kind === 'FnType') {
+      for (const p of n.params) this.checkTypeNode(p, params);
+      if (n.ret) this.checkTypeNode(n.ret, params);
+    } else if (n.kind === 'SliceType' || n.kind === 'ArrayType') {
+      this.checkTypeNode(n.elem, params);
+    } else if (n.kind === 'TypeName') {
+      for (const a of n.args ?? []) this.checkTypeNode(a, params);
+      if (params.includes(n.name)) {
+        if (n.args) this.err(`'${n.name}' is a type parameter, so it takes no type arguments`, n.span);
+        return;
+      }
+      if (SCALARS.includes(n.name) || isVector(n.name)) {
+        if (n.args) this.err(`'${n.name}' takes no type arguments`, n.span);
+        return;
+      }
+      const sym = this.top.get(n.name);
+      if (!sym || (sym.kind !== 'struct' && sym.kind !== 'enum')) this.unknownType(n, params);
+      else this.typeArgCount(sym, n);
+    }
+  }
+
+  /** Report a wrong number of type arguments for `sym`; true if the count is right. */
+  typeArgCount(sym, node) {
+    const n = node.args?.length ?? 0;
+    if (!sym.generic) {
+      if (n) this.err(`'${sym.name}' takes no type arguments`, node.span, `write just ${sym.name}`);
+      return !n;
+    }
+    const want = sym.typeParams.length;
+    if (n === want) return true;
+    const shape = `${sym.name}<${sym.typeParams.join(', ')}>`;
+    if (!n) this.err(`'${sym.name}' needs type arguments: ${shape}`, node.span, `like ${sym.name}<${sym.typeParams.map(() => 'int').join(', ')}>`);
+    else this.err(`'${sym.name}' takes ${want} type argument${want === 1 ? '' : 's'} (${shape}), but ${n} ${n === 1 ? 'was' : 'were'} given`, node.span);
+    return false;
+  }
+
+  unknownType(node, params = []) {
+    const names = [...SCALARS, ...VECTORS, ...params, ...(this.typeEnv?.keys() ?? []),
+      ...[...this.top.values()].filter((x) => x.kind === 'struct' || x.kind === 'enum').map((x) => x.name)];
+    const s = suggest(node.name, names);
+    this.err(`unknown type '${node.name}'`, node.span, s ? `did you mean '${s}'?` : `types are: ${names.join(', ')}`);
+  }
+
+  /** The instance of generic struct or enum G for these types, made (and resolved) on first use. */
+  instance(G, args, span) {
+    if (args.includes('error')) return 'error';
+    const key = args.map(String).join(', ');
+    let inst = G.instances.get(key);
+    if (!inst) {
+      if (G.instances.size >= MAX_INSTANCES) {
+        this.err(`'${G.name}' is used with too many different types (more than ${MAX_INSTANCES})`, span,
+          'each set of types makes another copy; something may be nesting it deeper and deeper');
+        return 'error';
+      }
+      const env = new Map(G.typeParams.map((p, i) => [p, args[i]]));
+      inst = {
+        kind: G.kind, name: `${G.name}<${key}>`, baseName: G.name, template: G, typeArgs: args, typeEnv: env,
+        decl: G.decl, origin: G.origin, state: 'pending', methods: new Map(), operators: [],
+        toString() {
+          return this.name;
+        },
+      };
+      G.instances.set(key, inst);
+      if (G.kind === 'struct') {
+        inst.fields = [];
+        this.structs.push(inst);
+        this.resolveStruct(inst);
+      } else {
+        inst.variants = [];
+        this.enums.push(inst);
+        this.resolveEnum(inst);
+      }
+      if (this.stage >= 2) {
+        const made = this.instanceMethods(inst);
+        if (this.stage >= 3) {
+          for (const m of made) this.resolveSignature(m);
+          const save = this.origin;
+          this.origin = inst.origin;
+          this.checkOperators(inst);
+          this.origin = save;
+        }
+      }
+    }
+    return inst;
+  }
+
+  /** The methods and operators of generic impls, for one instance. */
+  instanceMethods(inst) {
+    const G = inst.template;
+    const made = [];
+    const envOf = (order) => new Map(order.map((n, i) => [n, inst.typeArgs[i]]));
+    for (const [name, { m, order, origin }] of G.implMethods) {
+      const sym = {
+        kind: 'func', name: `${inst.name}.${name}`, methodName: name, owner: inst, selfMode: m.self,
+        decl: structuredClone(m), origin, exported: false, typeEnv: envOf(order),
+        calls: new Set(), imports: new Set(), globals: new Set(), arrays: new Set(),
+        locals: [], params: [], ret: 'void', paramLeafCount: 0,
+      };
+      inst.methods.set(name, sym);
+      this.funcs.push(sym);
+      made.push(sym);
+    }
+    for (const { m, order, origin } of G.implOps) {
+      const sym = this.declareOperator(inst, structuredClone(m), origin);
+      sym.typeEnv = envOf(order);
+      made.push(sym);
+    }
+    return made;
+  }
+
+  /** The instance of generic function G for these types: its own copy of the body, checked later. */
+  fnInstance(G, args, span) {
+    const key = args.map(String).join(', ');
+    let inst = G.instances.get(key);
+    if (inst) return inst;
+    if (G.instances.size >= MAX_INSTANCES) {
+      this.err(`'${G.name}' is used with too many different types (more than ${MAX_INSTANCES})`, span,
+        'each set of types makes another copy of it; it may be calling itself with a bigger type each time');
+      return null;
+    }
+    inst = {
+      kind: 'func', name: `${G.name}<${key}>`, baseName: G.name, template: G, typeArgs: args,
+      typeEnv: new Map(G.typeParams.map((p, i) => [p, args[i]])),
+      decl: structuredClone(G.decl), origin: G.origin, exported: false,
+      calls: new Set(), imports: new Set(), globals: new Set(), arrays: new Set(),
+      locals: [], params: [], ret: 'void', paramLeafCount: 0,
+    };
+    G.instances.set(key, inst);
+    this.funcs.push(inst);
+    this.resolveSignature(inst);
+    return inst;
+  }
+
+  /** Box<int>.None, first<float>(...): types given by hand. */
+  explicitTypeArgs(G, nodes, span) {
+    const args = nodes.map((n) => this.valueType(n));
+    if (args.includes('error')) return null;
+    return this.typeArgCount(G, { args: nodes, span }) ? args : null;
+  }
+
+  /**
+   * Work out type parameters `names` from the values given for `nodes`
+   * (types[i] is the type of exprs[i]) and, for what is still unknown, the
+   * type the result should have (`want`, matched against `wantNode`).
+   */
+  inferTypes(names, nodes, exprs, types, want, wantNode, span, what) {
+    const found = new Map();
+    nodes.forEach((n, i) => this.bindTypes(n, types[i], names, found, types[i] === 'int' && this.coercible(exprs[i]), false));
+    if (want && wantNode) this.bindTypes(wantNode, want, names, found, false, true);
+    const missing = names.filter((n) => !found.has(n));
+    if (missing.length) {
+      if (types.includes('error')) return null; // that error was reported already
+      this.err(`can't tell what ${listWords(missing)} ${missing.length === 1 ? 'is' : 'are'} in ${what}`, span,
+        'give the types by hand, or say what type the result should have, like: let x: Box<int> = ...;');
+      return null;
+    }
+    return names.map((n) => found.get(n).t);
+  }
+
+  /**
+   * Match type node `n` against type `t`, binding the type parameters in it.
+   * The first value fixes a parameter, except that float beats int: in
+   * max(1, 2.5) T is float, and the 1 becomes 1.0. `weak` marks an int that
+   * could still become a float (a literal), which an expected float may change.
+   */
+  bindTypes(n, t, names, found, weak, fromWant) {
+    if (!n || t === undefined || t === 'error' || t === 'void') return;
+    if (n.kind === 'TypeName') {
+      if (names.includes(n.name) && !n.args) {
+        const prev = found.get(n.name);
+        if (!prev) found.set(n.name, { t, weak });
+        else if (prev.t === 'int' && t === 'float' && (!fromWant || prev.weak)) found.set(n.name, { t, weak: false });
+        else if (prev.t === t && !weak) prev.weak = false;
+        return;
+      }
+      if (n.args && isAggregate(t) && t.template && t.baseName === n.name) {
+        n.args.forEach((a, i) => this.bindTypes(a, t.typeArgs[i], names, found, false, fromWant));
+      }
+    } else if (n.kind === 'SliceType' && isSlice(t)) {
+      this.bindTypes(n.elem, t.elem, names, found, false, fromWant);
+    } else if (n.kind === 'FnType' && isFnType(t)) {
+      const sig = this.fnSigs.get(t);
+      if (!sig || sig.params.length !== n.params.length) return;
+      n.params.forEach((q, i) => this.bindTypes(q, sig.params[i], names, found, false, fromWant));
+      if (n.ret) this.bindTypes(n.ret, sig.ret, names, found, false, fromWant);
+    }
+  }
+
   /** Resolve a type annotation to a scalar type name or a struct symbol. */
   valueType(node, inStruct = false, lazy = false) {
     if (node.kind === 'FnType') {
@@ -212,15 +490,44 @@ class Checker {
       else this.err('array types are only allowed for top-level variables', node.span, 'declare the array outside of any function');
       return 'error';
     }
-    if (SCALARS.includes(node.name) || isVector(node.name)) return node.name;
-    const sym = this.top.get(node.name);
+    if (this.typeEnv?.has(node.name)) {
+      if (node.args) {
+        this.err(`'${node.name}' is a type parameter, so it takes no type arguments`, node.span);
+        return 'error';
+      }
+      return this.typeEnv.get(node.name);
+    }
+    if (SCALARS.includes(node.name) || isVector(node.name)) {
+      if (node.args) this.err(`'${node.name}' takes no type arguments`, node.span);
+      return node.name;
+    }
+    let sym = this.top.get(node.name);
+    if (sym && (sym.kind === 'struct' || sym.kind === 'enum')) {
+      if (!this.typeArgCount(sym, node)) return 'error';
+      if (sym.generic) {
+        const args = node.args.map((a) => this.valueType(a, inStruct ? true : false, lazy));
+        sym = this.instance(sym, args, node.span);
+        if (sym === 'error') return 'error';
+      }
+    }
     if (lazy && sym && (sym.kind === 'struct' || sym.kind === 'enum') && sym.state === 'busy') return sym;
     if (sym && sym.kind === 'struct') return this.resolveStruct(sym) ? sym : 'error';
     if (sym && sym.kind === 'enum') return this.resolveEnum(sym) ? sym : 'error';
-    const names = [...SCALARS, ...VECTORS, ...this.structs.map((s) => s.name), ...this.enums.map((s) => s.name)];
-    const s = suggest(node.name, names);
-    this.err(`unknown type '${node.name}'`, node.span, s ? `did you mean '${s}'?` : `types are: ${names.join(', ')}`);
+    this.unknownType(node);
     return 'error';
+  }
+
+  /** Run f with the type parameters (and error note) of `sym`, an instance of a generic, or none. */
+  within(sym, f) {
+    const save = [this.typeEnv, this.note, this.origin];
+    this.typeEnv = sym.typeEnv ?? null;
+    this.note = noteFor(sym);
+    this.origin = sym.origin;
+    try {
+      return f();
+    } finally {
+      [this.typeEnv, this.note, this.origin] = save;
+    }
   }
 
   /** The type of functions taking `params` and returning `ret`: one name per signature. */
@@ -247,18 +554,17 @@ class Checker {
       return false;
     }
     s.state = 'busy';
-    const save = this.origin;
-    this.origin = s.origin;
-    const seen = new Set();
-    if (!s.decl.fields.length) this.err(`struct '${s.name}' needs at least one field`, s.decl.nameSpan);
-    for (const f of s.decl.fields) {
-      if (seen.has(f.name)) this.err(`field '${f.name}' is declared twice`, f.span);
-      seen.add(f.name);
-      s.fields.push({ name: f.name, type: this.valueType(f.type, true) });
-    }
+    this.within(s, () => {
+      const seen = new Set();
+      if (!s.decl.fields.length) this.err(`struct '${s.name}' needs at least one field`, s.decl.nameSpan);
+      for (const f of s.decl.fields) {
+        if (seen.has(f.name)) this.err(`field '${f.name}' is declared twice`, f.span);
+        seen.add(f.name);
+        s.fields.push({ name: f.name, type: this.valueType(f.type, true) });
+      }
+    });
     layoutStruct(s);
     s.state = 'done';
-    this.origin = save;
     return true;
   }
 
@@ -270,24 +576,23 @@ class Checker {
       return false;
     }
     E.state = 'busy';
-    const save = this.origin;
-    this.origin = E.origin;
-    if (!E.decl.variants.length) this.err(`enum '${E.name}' needs at least one variant`, E.decl.nameSpan);
-    const seen = new Set();
-    for (const v of E.decl.variants) {
-      if (seen.has(v.name)) this.err(`variant '${v.name}' is declared twice`, v.span);
-      seen.add(v.name);
-      const names = new Set();
-      const fields = v.fields.map((f) => {
-        if (!f.unnamed && names.has(f.name)) this.err(`field '${f.name}' is declared twice`, f.span);
-        names.add(f.name);
-        return { name: f.name, type: this.valueType(f.type, 'enum'), unnamed: !!f.unnamed };
-      });
-      E.variants.push({ name: v.name, fields, span: v.span });
-    }
+    this.within(E, () => {
+      if (!E.decl.variants.length) this.err(`enum '${E.name}' needs at least one variant`, E.decl.nameSpan);
+      const seen = new Set();
+      for (const v of E.decl.variants) {
+        if (seen.has(v.name)) this.err(`variant '${v.name}' is declared twice`, v.span);
+        seen.add(v.name);
+        const names = new Set();
+        const fields = v.fields.map((f) => {
+          if (!f.unnamed && names.has(f.name)) this.err(`field '${f.name}' is declared twice`, f.span);
+          names.add(f.name);
+          return { name: f.name, type: this.valueType(f.type, 'enum'), unnamed: !!f.unnamed };
+        });
+        E.variants.push({ name: v.name, fields, span: v.span });
+      }
+    });
     layoutEnum(E);
     E.state = 'done';
-    this.origin = save;
     return true;
   }
 
@@ -301,6 +606,10 @@ class Checker {
         const s = suggest(item.target, [...this.structs, ...this.enums].map((x) => x.name));
         this.err(`unknown struct or enum '${item.target}'`, item.targetSpan, s ? `did you mean '${s}'?` : undefined);
       }
+      return;
+    }
+    if (S.generic || item.typeParams || item.targetArgs) {
+      this.declareGenericImpl(S, item, origin);
       return;
     }
     for (const m of item.methods) {
@@ -331,6 +640,55 @@ class Checker {
     }
   }
 
+  /**
+   * impl<T> Box<T> { ... }: methods for every Box. They are checked here
+   * once; each instance (Box<int>, Box<Vec2>) gets its own copies.
+   */
+  declareGenericImpl(G, item, origin) {
+    const ps = item.typeParams?.map((p) => p.name) ?? [];
+    if (!G.generic) {
+      this.err(`'${G.name}' has no type parameters, so its impl takes none`, item.targetSpan, `write impl ${G.name} { ... }`);
+      return;
+    }
+    const args = item.targetArgs ?? [];
+    const order = args.map((a) => (a.kind === 'TypeName' && !a.args ? a.name : null));
+    const shape = `impl<${G.typeParams.join(', ')}> ${G.name}<${G.typeParams.join(', ')}>`;
+    if (args.length !== G.typeParams.length || ps.length !== args.length || !order.every((n) => ps.includes(n)) || new Set(order).size !== order.length) {
+      const one = args.length && !item.typeParams;
+      this.err(`an impl for ${G.name} must work for every ${G.name}: write ${shape} { ... }`, item.targetSpan,
+        one ? `methods for just one kind of ${G.name}, like ${typeText({ kind: 'TypeName', name: G.name, args })}, aren't supported` : undefined);
+      return;
+    }
+    for (const p of item.typeParams) {
+      if (SCALARS.includes(p.name) || isVector(p.name)) {
+        this.err(`'${p.name}' is a built-in type, so it can't name a type parameter`, p.span);
+        return;
+      }
+    }
+    for (const m of item.methods) {
+      // look over the signature now, so its mistakes show even before the methods are used
+      for (const q of m.params) this.checkTypeNode(q.type, ps);
+      if (m.ret) this.checkTypeNode(m.ret, ps);
+      if (m.isOperator) {
+        G.implOps.push({ m, order, origin });
+        continue;
+      }
+      if (G.implMethods.has(m.name)) {
+        this.err(`${G.name} already has a method named '${m.name}'`, m.nameSpan);
+        continue;
+      }
+      if (G.kind === 'struct' && G.decl.fields.some((f) => f.name === m.name)) {
+        this.err(`${G.name} has a field named '${m.name}', so a method can't use that name too`, m.nameSpan);
+        continue;
+      }
+      if (G.kind === 'enum' && G.decl.variants.some((v) => v.name === m.name)) {
+        this.err(`${G.name} has a variant named '${m.name}', so a method can't use that name too`, m.nameSpan);
+        continue;
+      }
+      G.implMethods.set(m.name, { m, order, origin });
+    }
+  }
+
   /** fn +(self, o: T) -> T and friends. A struct may define one operator for several operand types. */
   declareOperator(S, m, origin) {
     if (m.self === 'var') this.err(`operators can't take 'var self'; return a new value instead`, m.selfSpan);
@@ -343,6 +701,7 @@ class Checker {
     };
     S.operators.push(sym);
     this.funcs.push(sym);
+    return sym;
   }
 
   checkOperators(S) {
@@ -420,6 +779,10 @@ class Checker {
   }
 
   resolveSignature(f) {
+    this.within(f, () => this.resolveSignatureIn(f));
+  }
+
+  resolveSignatureIn(f) {
     if (f.selfMode) f.params.push({ name: 'self', type: f.owner });
     const seen = new Set();
     for (const p of f.decl.params) {
@@ -465,8 +828,9 @@ class Checker {
         this.err(`top-level 'let ${sym.name}' needs a value`, d.span, `use 'var ${sym.name}: type;' for a mutable global that starts at zero`);
         return;
       }
-      let t = this.expr(d.init);
-      if (d.type) t = this.coerce(d.init, t, this.valueType(d.type), `constant '${sym.name}'`);
+      const want = d.type ? this.valueType(d.type) : null;
+      let t = this.expr(d.init, want);
+      if (want) t = this.coerce(d.init, t, want, `constant '${sym.name}'`);
       if (t === 'void') {
         this.err(`constant '${sym.name}' has no value`, d.init.span);
         t = 'error';
@@ -487,7 +851,7 @@ class Checker {
       const d = sym.decl;
       let t = d.type ? this.valueType(d.type) : null;
       if (d.init) {
-        const it = this.expr(d.init);
+        const it = this.expr(d.init, t);
         t = t ? this.coerce(d.init, it, t, `global '${sym.name}'`) : it;
         if (t !== 'error' && it !== 'error' && d.init.constValue === undefined) {
           this.err(`the initial value of global '${sym.name}' must be known at compile time`, d.init.span, 'assign it inside main() instead');
@@ -619,6 +983,8 @@ class Checker {
   checkFn(sym) {
     this.fn = sym;
     this.origin = sym.origin;
+    this.typeEnv = sym.typeEnv ?? null;
+    this.note = noteFor(sym);
     this.scopes = [new Map()];
     this.loops = 0;
     let first = 0;
@@ -637,6 +1003,8 @@ class Checker {
         `add 'return <${sym.ret}>;' before the closing brace`);
     }
     this.fn = null;
+    this.typeEnv = null;
+    this.note = null;
   }
 
   declareLocal(name, type, mutable, loopVar) {
@@ -693,7 +1061,7 @@ class Checker {
         let t;
         if (s.type) {
           t = this.valueType(s.type);
-          if (s.init) this.coerce(s.init, this.expr(s.init), t, `'${s.name}'`);
+          if (s.init) this.coerce(s.init, this.expr(s.init, t), t, `'${s.name}'`);
           else if (!s.mutable) this.err(`'let ${s.name}' needs a value`, s.span, `use 'var ${s.name}: ${t};' for a variable that starts at zero`);
         } else if (s.init) {
           t = this.expr(s.init);
@@ -770,7 +1138,7 @@ class Checker {
       case 'Return': {
         const ret = this.fn.ret;
         if (s.value) {
-          const t = this.expr(s.value);
+          const t = this.expr(s.value, ret);
           if (ret === 'void') {
             if (t !== 'error') this.err(`'${this.fn.name}' doesn't return a value`, s.value.span, `remove the value, or declare a return type like 'fn ${this.fn.name}(...) -> ${t}'`);
           } else {
@@ -823,7 +1191,7 @@ class Checker {
       if (targetType !== 'error' && !this.assignable(tgt)) targetType = 'error';
     }
     s.targetType = targetType;
-    const vt = this.expr(s.value);
+    const vt = this.expr(s.value, s.op === '=' ? targetType : null);
     if (s.op === '=') {
       this.coerce(s.value, vt, targetType, `assignment to '${describeTarget(tgt)}'`);
     } else {
@@ -883,8 +1251,9 @@ class Checker {
 
   // ------------------------------------------------------------- expressions
 
-  expr(e) {
-    const t = this.exprInner(e);
+  /** The type of expression e. `want` is the type the context expects, if known: it settles Option.None. */
+  expr(e, want = null) {
+    const t = this.exprInner(e, want === 'error' ? null : want);
     e.type = t;
     if (t !== 'error' && t !== 'void') this.fold(e);
     return t;
@@ -906,10 +1275,10 @@ class Checker {
 
   /** The enum with a variant called `name`, for hints when the 'Enum.' prefix is missing. */
   variantOwner(name) {
-    return this.enums.find((E) => E.decl.variants.some((v) => v.name === name)) ?? null;
+    return [...this.top.values()].find((E) => E.kind === 'enum' && E.decl.variants.some((v) => v.name === name)) ?? null;
   }
 
-  exprInner(e) {
+  exprInner(e, want) {
     switch (e.kind) {
       case 'Int':
         return 'int';
@@ -926,6 +1295,12 @@ class Checker {
         e.sym = sym;
         if (!sym) {
           this.unknownName(e.name, e.span);
+          return 'error';
+        }
+        if (sym.generic) {
+          const what = sym.kind === 'func' ? 'function' : sym.kind;
+          this.err(`'${sym.name}' is a generic ${what}, so it can't be used as a value`, e.span,
+            sym.kind === 'func' ? `call it, or wrap one use of it in a plain function` : `make a value of it, like ${sym.name}${sym.kind === 'enum' ? `.${sym.decl.variants[0]?.name}` : '(...)'}`);
           return 'error';
         }
         switch (sym.kind) {
@@ -955,7 +1330,7 @@ class Checker {
         return 'error';
       }
       case 'Match':
-        return this.match(e, true);
+        return this.match(e, true, want);
       case 'Unary': {
         const t = this.expr(e.operand);
         if (t === 'error') return t;
@@ -986,7 +1361,7 @@ class Checker {
       }
       case 'Binary': {
         const lt = this.expr(e.left);
-        const rt = this.expr(e.right);
+        const rt = this.expr(e.right, EQUALITY.has(e.op) && isAggregate(lt) ? lt : null);
         return this.binaryType(e, lt, rt);
       }
       case 'Cast': {
@@ -1019,8 +1394,8 @@ class Checker {
       }
       case 'Ternary': {
         this.cond(e.cond, 'conditional');
-        const a = this.expr(e.then);
-        const b = this.expr(e.else);
+        const a = this.expr(e.then, want);
+        const b = this.expr(e.else, want ?? (isAggregate(a) ? a : null));
         if (a === 'error' || b === 'error') return 'error';
         const t = this.unify(e.then, a, e.else, b);
         if (!t || t === 'void') {
@@ -1030,7 +1405,7 @@ class Checker {
         return t;
       }
       case 'Call':
-        return this.call(e);
+        return this.call(e, want);
       case 'CallValue': {
         const t = this.expr(e.fnExpr);
         if (t === 'error') {
@@ -1045,10 +1420,12 @@ class Checker {
         return this.callValue(e, e.fnExpr, t);
       }
       case 'MethodCall':
-        return this.methodCall(e);
+        return this.methodCall(e, want);
       case 'Field': {
         if (e.target.kind === 'Ident' && !this.lookupLocal(e.target.name)) {
           const E = this.top.get(e.target.name);
+          if (E && E.generic && E.kind === 'enum') return this.genericUnit(e, E, want);
+          if (e.target.typeArgs && E && (E.kind === 'struct' || E.kind === 'enum') && !this.typeArgCount(E, e.target)) return 'error';
           if (E && E.kind === 'enum' && !E.methods.has(e.name)) return this.unitVariant(e, E);
           const m = E && (E.kind === 'struct' || E.kind === 'enum') ? E.methods.get(e.name) : null;
           if (m) {
@@ -1368,7 +1745,146 @@ class Checker {
 
   // ------------------------------------------------------------------ calls
 
-  call(e) {
+  /** Report a call with the wrong number of arguments; true if the number is right. */
+  argCount(e, n, sigText) {
+    const m = e.args.length;
+    if (m === n) return true;
+    this.err(`'${e.callee}' takes ${n} argument${n === 1 ? '' : 's'} but ${m} ${m === 1 ? 'was' : 'were'} given`, e.span, `signature: ${sigText}`);
+    return false;
+  }
+
+  /** Box(5): a generic struct's types come from its fields' values, or the type wanted. */
+  genericCtor(e, G, want) {
+    const types = e.args.map((a) => this.expr(a));
+    const fields = G.decl.fields;
+    const sig = signatureText(G.name, fields.map((f) => `${f.name}: ${typeText(f.type)}`), typeText(selfTypeNode(G)));
+    if (!this.argCount(e, fields.length, sig)) return 'error';
+    const args = e.typeArgs ? this.explicitTypeArgs(G, e.typeArgs, e.calleeSpan)
+      : want?.template === G ? want.typeArgs
+      : this.inferTypes(G.typeParams, fields.map((f) => f.type), e.args, types, want, selfTypeNode(G), e.calleeSpan, `this ${G.name}`);
+    if (!args) return 'error';
+    const inst = this.instance(G, args, e.calleeSpan);
+    if (inst === 'error' || inst.state !== 'done') return 'error';
+    this.checkArgs(e, inst.fields.map((f) => f.type), sig, types);
+    e.ctor = inst;
+    return inst;
+  }
+
+  /** first(xs): a call of a generic function, made for the types of its arguments. */
+  genericCall(e, G, want) {
+    if (!this.fn) {
+      e.args.forEach((a) => this.expr(a));
+      this.err(`functions can't be called in constant expressions`, e.span);
+      return 'error';
+    }
+    const types = e.args.map((a) => this.expr(a));
+    const d = G.decl;
+    const sig = signatureText(`${G.name}<${G.typeParams.join(', ')}>`, d.params.map((p) => `${p.name}: ${typeText(p.type)}`), d.ret ? typeText(d.ret) : 'void');
+    if (!this.argCount(e, d.params.length, sig)) return 'error';
+    const args = e.typeArgs ? this.explicitTypeArgs(G, e.typeArgs, e.calleeSpan)
+      : this.inferTypes(G.typeParams, d.params.map((p) => p.type), e.args, types, want, d.ret, e.calleeSpan, `this call of '${G.name}'`);
+    if (!args || args.includes('error')) return 'error';
+    const inst = this.fnInstance(G, args, e.calleeSpan);
+    if (!inst) return 'error';
+    this.checkArgs(e, inst.params.map((p) => p.type), sig, types);
+    this.fn.calls.add(inst);
+    e.sym = inst;
+    return inst.ret;
+  }
+
+  /** Option.Some(5), Stack.new(): a variant or method without self of a generic enum or struct. */
+  genericStatic(e, G, want) {
+    const r = e.receiver;
+    const bail = () => {
+      e.args.forEach((a) => this.expr(a));
+      return 'error';
+    };
+    const v = G.kind === 'enum' ? G.decl.variants.find((x) => x.name === e.name) : null;
+    const entry = v ? null : G.implMethods.get(e.name);
+    e.callee = `${G.name}.${e.name}`;
+    if (!v && !entry) {
+      const names = [...(G.kind === 'enum' ? G.decl.variants.map((x) => x.name) : []), ...G.implMethods.keys()];
+      const s = suggest(e.name, names);
+      this.err(`${G.name} has no ${G.kind === 'enum' ? 'variant or ' : ''}method '${e.name}'`, e.nameSpan,
+        s ? `did you mean '${s}'?` : names.length ? `it has: ${names.join(', ')}` : undefined);
+      return bail();
+    }
+    if (entry?.m.self) {
+      this.err(`'${e.callee}' works on a value; call it like value.${e.name}(...)`, e.nameSpan);
+      return bail();
+    }
+    if (entry && !this.fn) {
+      this.err(`methods can't be called in constant expressions`, e.span);
+      return bail();
+    }
+    if (v && !v.fields.length) {
+      e.args.forEach((a) => this.expr(a));
+      this.err(`${e.callee} has no fields`, e.span, `write it without parentheses: ${e.callee}`);
+      return 'error';
+    }
+    const types = e.args.map((a) => this.expr(a));
+    let args;
+    if (r.typeArgs) {
+      args = this.explicitTypeArgs(G, r.typeArgs, r.span);
+    } else if (want?.template === G) {
+      // let o: Option<float> = Option.Some(1): the 1 becomes 1.0
+      args = want.typeArgs;
+    } else if (v) {
+      const sig = signatureText(e.callee, v.fields.map((f) => (f.unnamed ? typeText(f.type) : `${f.name}: ${typeText(f.type)}`)), typeText(selfTypeNode(G)));
+      if (!this.argCount(e, v.fields.length, sig)) return 'error';
+      args = this.inferTypes(G.typeParams, v.fields.map((f) => f.type), e.args, types, want, selfTypeNode(G), r.span, `this ${G.name}`);
+    } else {
+      const { m, order } = entry;
+      const sig = signatureText(e.callee, m.params.map((p) => `${p.name}: ${typeText(p.type)}`), m.ret ? typeText(m.ret) : 'void');
+      if (!this.argCount(e, m.params.length, sig)) return 'error';
+      args = this.inferTypes(order, m.params.map((p) => p.type), e.args, types, want, m.ret, r.span, `this call of '${e.callee}'`);
+    }
+    if (!args) return 'error';
+    const inst = this.instance(G, args, r.span);
+    if (inst === 'error' || inst.state !== 'done') return 'error';
+    if (v) return this.variantCtor(e, inst, inst.variants.find((x) => x.name === v.name), types);
+    const m = inst.methods.get(e.name);
+    e.callee = `${inst.name}.${e.name}`;
+    this.checkArgs(e, m.params.map((p) => p.type), this.methodSignature(m), types);
+    this.fn.calls.add(m);
+    e.method = m;
+    e.isStatic = true;
+    return m.ret;
+  }
+
+  /** Option.None: which Option comes from the types given, or the type wanted. */
+  genericUnit(e, G, want) {
+    const v = G.decl.variants.find((x) => x.name === e.name);
+    if (!v) {
+      if (G.implMethods.has(e.name)) {
+        this.err(`'${G.name}.${e.name}' is a method`, e.nameSpan, `call it: ${G.name}.${e.name}(...)`);
+        return 'error';
+      }
+      const names = G.decl.variants.map((x) => x.name);
+      const s = suggest(e.name, names);
+      this.err(`enum '${G.name}' has no variant '${e.name}'`, e.nameSpan, s ? `did you mean '${s}'?` : `its variants are: ${names.join(', ')}`);
+      return 'error';
+    }
+    let args = null;
+    if (e.target.typeArgs) {
+      args = this.explicitTypeArgs(G, e.target.typeArgs, e.target.span);
+      if (!args) return 'error';
+    } else if (isEnum(want) && want.template === G) {
+      args = want.typeArgs;
+    } else if (v.fields.length) {
+      this.err(`${G.name}.${v.name} needs its fields`, e.span, `like ${G.name}.${v.name}(${v.fields.map((f) => (f.unnamed ? '...' : f.name)).join(', ')})`);
+      return 'error';
+    } else {
+      const ex = `${G.name}<${G.typeParams.map(() => 'int').join(', ')}>`;
+      this.err(`can't tell which ${G.name} this is`, e.span, `name its types, like ${ex}.${v.name}, or give the variable a type: let x: ${ex} = ${G.name}.${v.name};`);
+      return 'error';
+    }
+    const inst = this.instance(G, args, e.span);
+    if (inst === 'error' || inst.state !== 'done') return 'error';
+    return this.unitVariant(e, inst);
+  }
+
+  call(e, want = null) {
     const name = e.callee;
     const local = this.lookupLocal(name);
     const sym = this.top.get(name);
@@ -1382,6 +1898,13 @@ class Checker {
       return 'error';
     }
     if (isVector(name)) return this.vectorCtor(e, name);
+    if (sym && sym.generic && sym.kind === 'struct') return this.genericCtor(e, sym, want);
+    if (sym && sym.generic && sym.kind === 'func') return this.genericCall(e, sym, want);
+    if (e.typeArgs && sym && (sym.kind === 'func' || sym.kind === 'struct')) {
+      e.args.forEach((a) => this.expr(a));
+      this.err(`'${name}' takes no type arguments`, e.calleeSpan, `call it as ${name}(...)`);
+      return 'error';
+    }
     if (sym && sym.kind === 'struct') {
       this.checkArgs(e, sym.fields.map((f) => f.type), signatureText(name, sym.fields.map((f) => `${f.name}: ${f.type}`), name));
       e.ctor = sym;
@@ -1472,14 +1995,14 @@ class Checker {
   }
 
   /** Enum.Variant(fields...): a value of the enum. */
-  variantCtor(e, E, v) {
+  variantCtor(e, E, v, types = null) {
     e.callee = `${E.name}.${v.name}`;
     if (!v.fields.length) {
-      e.args.forEach((a) => this.expr(a));
+      if (!types) e.args.forEach((a) => this.expr(a));
       this.err(`${e.callee} has no fields`, e.span, `write it without parentheses: ${e.callee}`);
       return 'error';
     }
-    this.checkArgs(e, v.fields.map((f) => f.type), signatureText(e.callee, v.fields.map((f) => (f.unnamed ? `${f.type}` : `${f.name}: ${f.type}`)), E.name));
+    this.checkArgs(e, v.fields.map((f) => f.type), signatureText(e.callee, v.fields.map((f) => (f.unnamed ? `${f.type}` : `${f.name}: ${f.type}`)), E.name), types);
     e.variant = { E, v };
     return E;
   }
@@ -1540,7 +2063,7 @@ class Checker {
   }
 
   /** value.method(args), or Type.method(args) for a method without self. */
-  methodCall(e) {
+  methodCall(e, want = null) {
     const r = e.receiver;
     const bail = () => {
       e.args.forEach((a) => this.expr(a));
@@ -1548,6 +2071,8 @@ class Checker {
     };
     if (r.kind === 'Ident' && !this.lookupLocal(r.name)) {
       const S = this.top.get(r.name);
+      if (S && S.generic && (S.kind === 'struct' || S.kind === 'enum')) return this.genericStatic(e, S, want);
+      if (r.typeArgs && S && (S.kind === 'struct' || S.kind === 'enum') && !this.typeArgCount(S, r)) return bail();
       if (S && S.kind === 'enum' && this.resolveEnum(S)) {
         const v = S.variants.find((x) => x.name === e.name);
         if (v) return this.variantCtor(e, S, v);
@@ -1609,8 +2134,8 @@ class Checker {
     return m.ret;
   }
 
-  checkArgs(e, params, sigText) {
-    const types = e.args.map((a) => this.expr(a));
+  checkArgs(e, params, sigText, types = null) {
+    types ??= e.args.map((a, i) => this.expr(a, params[i]));
     if (types.length !== params.length) {
       this.err(`'${e.callee}' takes ${params.length} argument${params.length === 1 ? '' : 's'} but ${types.length} ${types.length === 1 ? 'was' : 'were'} given`, e.span, `signature: ${sigText}`);
       return;
@@ -1931,7 +2456,7 @@ class Checker {
    * false. A match whose patterns don't look inside fields ("flat") is
    * checked with intervals alone; others with the usefulness algorithm.
    */
-  match(node, asExpr) {
+  match(node, asExpr, want = null) {
     if (!this.fn) {
       this.err(`'match' can't be used in a constant expression`, node.span, 'compute the value inside a function instead');
       return 'error';
@@ -1972,7 +2497,7 @@ class Checker {
       }
       for (const b of arm.bindings) b.sym = this.declareLocal(b.name, b.type, false, false);
       if (arm.guard) this.cond(arm.guard, 'match guard');
-      if (asExpr) types.push(this.expr(arm.body));
+      if (asExpr) types.push(this.expr(arm.body, want ?? types.find(isAggregate)));
       else if (arm.body.kind === 'Block') this.block(arm.body);
       else this.stmt(arm.body);
       this.scopes.pop();
@@ -2104,7 +2629,7 @@ class Checker {
     if (isEnum(t)) {
       const names = t.variants.map((x) => x.name);
       if (p.path.length > 2) return fail(`${subject}, so its patterns are its variants`, `${t.name}'s variants are: ${names.join(', ')}; _ matches anything`);
-      if (p.path.length === 2 && p.path[0] !== t.name) return fail(`${subject}, not ${p.path[0]}`);
+      if (p.path.length === 2 && p.path[0] !== (t.baseName ?? t.name)) return fail(`${subject}, not ${p.path[0]}`);
       const v = t.variants.find((x) => x.name === name);
       if (!v) {
         // lower-case names bind the whole value; capitalized ones are meant as variants
@@ -2122,12 +2647,12 @@ class Checker {
       return args ? { k: 'ctor', c: v.tag, args } : ANY;
     }
     if (isStruct(t)) {
-      if (p.args !== null && p.path.length === 1 && name === t.name) {
+      if (p.args !== null && p.path.length === 1 && name === (t.baseName ?? t.name)) {
         const args = this.fieldPatterns(p, t.name, t.fields, (i) => leafRange(t.fieldLeaf[i], leafCount(t.fields[i].type)).map((j) => leaves[j]), cx);
         return args ? { k: 'ctor', c: 0, args } : ANY;
       }
       if (plain) {
-        if (name !== t.name) this.bindPattern(name, p.span, t, leaves, cx);
+        if (name !== (t.baseName ?? t.name)) this.bindPattern(name, p.span, t, leaves, cx);
         return ANY;
       }
       return fail(`${subject}, so its pattern is ${t.name}(...) with a pattern for each field`, `like ${t.name}(${t.fields.map((f) => f.name).join(', ')})`);
@@ -2304,9 +2829,9 @@ function formatPat(q, t, prefix = false, nested = false) {
     });
     return parts.length > 1 && nested ? `(${parts.join(' | ')})` : parts.join(' | ');
   }
-  if (isStruct(t)) return `${t.name}(${q.args.map((a, i) => formatPat(a, t.fields[i].type, false, true)).join(', ')})`;
+  if (isStruct(t)) return `${t.baseName ?? t.name}(${q.args.map((a, i) => formatPat(a, t.fields[i].type, false, true)).join(', ')})`;
   const v = t.variants[q.c];
-  const name = prefix ? `${t.name}.${v.name}` : v.name;
+  const name = prefix ? `${t.baseName ?? t.name}.${v.name}` : v.name;
   if (!v.fields.length) return name;
   if (q.args.every((a) => a.k === 'any')) return `${name}(..)`;
   return `${name}(${q.args.map((a, i) => formatPat(a, v.fields[i].type, false, true)).join(', ')})`;

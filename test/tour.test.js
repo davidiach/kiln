@@ -105,6 +105,10 @@ const ALTERNATIVES = {
     // an existing function, plotted again in orange
     LESSONS.find((l) => l.id === 'fnvalues').code.replace('  plot(ramp, 0x7ee787);\n', '  plot(ramp, 0x7ee787);\n  plot(wave, 0xff9900);\n'),
   ],
+  generics: [
+    // another name for the function and its type parameter
+    LESSONS.find((l) => l.id === 'generics').solution.replaceAll('largest', 'biggest').replaceAll('<T>', '<N>').replace('[T]) -> T', '[N]) -> N'),
+  ],
   enums: [
     LESSONS.find((l) => l.id === 'enums').code.replace(
       '    Red => 0xff3030,\n    _ => 0x505050,',

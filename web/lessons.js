@@ -536,6 +536,49 @@ fn frame(t: float) {
     },
   },
   {
+    id: 'generics',
+    title: 'Generics',
+    body: `<p>A <b>type parameter</b> lets one function work for many types. <code>fn first&lt;T&gt;(xs: [T]) -&gt; T</code> takes a slice of any type <code>T</code> and returns one of its items. Kiln works out <code>T</code> from what you pass, and makes a copy of the function for each type you use it with, like <code>first&lt;int&gt;</code> and <code>first&lt;float&gt;</code>. Each copy is checked like code you wrote yourself, so <code>&gt;</code> works on any <code>T</code> that has it.</p>
+<p>Structs and enums can have type parameters too: <code>struct Pair&lt;A, B&gt; { a: A, b: B }</code>, or <code>enum Option&lt;T&gt; { None, Some(T) }</code>, which holds a <code>T</code> or nothing.</p>`,
+    task: `Replace <code>largest_int</code> and <code>largest_float</code> with one <code>fn largest&lt;T&gt;(xs: [T]) -&gt; T</code> and call it for both arrays. It should still print <code>9 2.75</code>. Then find <code>$largest&lt;int&gt;</code> in the WebAssembly tab.`,
+    code: `var heights: [int; 6] = [3, 7, 2, 9, 4, 6];
+var speeds: [float; 4] = [1.5, 0.25, 2.75, 2.0];
+
+// The same function twice, once for each type.
+fn largest_int(xs: [int]) -> int {
+  var best = xs[0];
+  for x in xs { if x > best { best = x; } }
+  return best;
+}
+
+fn largest_float(xs: [float]) -> float {
+  var best = xs[0];
+  for x in xs { if x > best { best = x; } }
+  return best;
+}
+
+fn main() {
+  print(largest_int(heights), largest_float(speeds));
+}
+`,
+    solution: `var heights: [int; 6] = [3, 7, 2, 9, 4, 6];
+var speeds: [float; 4] = [1.5, 0.25, 2.75, 2.0];
+
+// One function for every type that > can compare.
+fn largest<T>(xs: [T]) -> T {
+  var best = xs[0];
+  for x in xs { if x > best { best = x; } }
+  return best;
+}
+
+fn main() {
+  print(largest(heights), largest(speeds));
+}
+`,
+    // one generic function, the two copies gone, and the same answers
+    check: (c) => /fn\s+\w+\s*<\s*\w+\s*>\s*\(/.test(c.source) && !/fn\s+largest_(int|float)\b/.test(c.source) && c.output.some((l) => l.trim() === '9 2.75'),
+  },
+  {
     id: 'sound',
     title: 'Sound',
     body: `<p><code>sound(wave, from_hz, to_hz, seconds, volume)</code> plays a sound whose pitch slides from the first frequency to the second. <code>note(60)</code> gives middle C in Hz, and each step up is a semitone.</p>

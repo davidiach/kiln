@@ -16,6 +16,13 @@ import { isStruct, isEnum, isSlice, isAggregate, leafTypes, numericKind, sizeOf,
 import { printImport, laneValue, returns } from './checker.js';
 import { rangeOf, narrow, intersect, inBounds, inLen, TOP } from './ranges.js';
 
+/**
+ * A function's name as a WAT identifier. Instances of generics have names
+ * like 'Pair<int, bool>.swap' or 'sum<[int]>'; characters identifiers can't
+ * hold become '_': $Pair<int_bool>.swap, $sum<_int_>.
+ */
+const watId = (name) => name.replace(/, /g, '_').replace(/[^0-9A-Za-z!#$%&'*+\-./:<=>?@\\^_`|~]/g, '_');
+
 const textEncoder = new TextEncoder();
 
 /**
@@ -663,7 +670,7 @@ class Generator {
       out.push(`  (import "env" "${im.name}" (func $${im.name}${params}${results(im.ret === 'void' ? [] : [im.ret])}))`);
     }
     if (this.table.length || this.callsValues) out.push(`  (table ${this.table.length + 1} funcref)`);
-    if (this.table.length) out.push(`  (elem (i32.const 1) ${this.table.map((f) => `$${f.name}`).join(' ')})`);
+    if (this.table.length) out.push(`  (elem (i32.const 1) ${this.table.map((f) => `$${watId(f.name)}`).join(' ')})`);
     out.push(`  (memory (export "memory") ${pages})`);
     for (const g of globals) {
       const init = g.type === 'float' ? `f64.const ${f64Text(g.value)}` : isVector(g.type) ? `v128.const ${v128Text(g.type, g.value)}` : `i32.const ${g.value}`;
@@ -678,7 +685,7 @@ class Generator {
       const np = f.paramLeafCount;
       const params = fg.localTypes.slice(0, np).map((t, i) => ` (param $${fg.localNames[i]} ${vt(t)})`).join('');
       out.push('');
-      out.push(`  (func $${f.name}${exText}${params}${results(resultsOf(f))}`);
+      out.push(`  (func $${watId(f.name)}${exText}${params}${results(resultsOf(f))}`);
       const locals = fg.localTypes.slice(np);
       if (locals.length) {
         const decl = locals.map((t, i) => `(local $${fg.localNames[np + i]} ${vt(t)})`);
@@ -844,7 +851,7 @@ class FnGen {
         }
         case 'func':
           this.code.u32(args[0].index);
-          text += ` $${args[0].name}`;
+          text += ` $${watId(args[0].name)}`;
           break;
         case 'local':
           this.code.u32(args[0]);
@@ -852,7 +859,7 @@ class FnGen {
           break;
         case 'global':
           this.code.u32(args[0].index);
-          text += ` $${args[0].name}`;
+          text += ` $${watId(args[0].name)}`;
           break;
         case 'mem': {
           const [alignLog2, offset] = args;

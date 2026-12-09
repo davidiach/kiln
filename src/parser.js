@@ -27,6 +27,15 @@ const ASSIGN_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=',
 
 const join = (a, b) => ({ start: a.start, end: b.end, line: a.line, col: a.col });
 
+const TYPE_WORDS = new Set(['int', 'float', 'bool', 'str', 'f32x4', 'i32x4', 'boolx4', 'f64x2', 'boolx2']);
+
+/** Does this type node look like a type, rather than a variable? Types are built in or Capitalized. */
+function typeLike(n) {
+  if (n.kind === 'TypeName') return (TYPE_WORDS.has(n.name) || /^[A-Z]/.test(n.name)) && (n.args ?? []).every(typeLike);
+  if (n.kind === 'SliceType') return typeLike(n.elem);
+  return n.kind === 'FnType';
+}
+
 export function parse(tokens) {
   return new Parser(tokens).program();
 }
@@ -35,6 +44,68 @@ class Parser {
   constructor(tokens) {
     this.tokens = tokens;
     this.p = 0;
+    // tokens split in two to close type arguments ('>>' -> '>' '>'), so a failed attempt can undo them
+    this.splits = [];
+  }
+
+  /**
+   * Run `f`; if it throws a syntax error or returns null, put the parser back
+   * where it was and return null. Used where '<' may open type arguments
+   * or may be less-than.
+   */
+  attempt(f) {
+    const p = this.p;
+    const mark = this.splits.length;
+    let r = null;
+    try {
+      r = f();
+    } catch (err) {
+      if (!(err instanceof CompileError)) throw err;
+    }
+    if (r) return r;
+    while (this.splits.length > mark) {
+      const { at, tok } = this.splits.pop();
+      this.tokens.splice(at, 2, tok);
+    }
+    this.p = p;
+    return null;
+  }
+
+  /** The '>' closing type arguments. '>>' (and '>=', '>>=' ...) is split, so Box<Box<int>> works. */
+  closeAngle(context) {
+    const t = this.peek();
+    if (t.kind === 'punct' && t.text.length > 1 && t.text.startsWith('>')) {
+      const a = { ...t, text: '>', end: t.start + 1 };
+      const b = { ...t, text: t.text.slice(1), start: t.start + 1, col: t.col + 1 };
+      this.tokens.splice(this.p, 1, a, b);
+      this.splits.push({ at: this.p, tok: t });
+    }
+    return this.expect('>', context);
+  }
+
+  /** <T, U> after the name of a struct, enum or function: its type parameters. */
+  typeParams(what) {
+    if (!this.is('<')) return null;
+    const open = this.next();
+    const params = [];
+    while (!this.is('>')) {
+      const t = this.ident('a type parameter name, like T');
+      if (params.some((q) => q.name === t.text)) throw this.error(`type parameter '${t.text}' is declared twice`, t);
+      params.push({ name: t.text, span: t });
+      if (!this.eat(',')) break;
+    }
+    if (!params.length) throw this.error(`${what} needs at least one type parameter between '<' and '>', like <T>`, open);
+    this.closeAngle('to close the type parameters');
+    return params;
+  }
+
+  /** <int, Vec2>: type arguments. */
+  typeArgs() {
+    this.expect('<');
+    const args = [this.type()];
+    while (this.eat(',')) args.push(this.type());
+    const close = this.closeAngle('to close the type arguments');
+    return { args, close };
   }
 
   peek(offset = 0) {
@@ -111,8 +182,10 @@ class Parser {
   /** impl Name { fn method(self, ...) { } ... } */
   implBlock() {
     const kw = this.expect('impl');
+    const typeParams = this.typeParams('impl');
     const nameTok = this.ident('a struct or enum name');
-    const open = this.expect('{', `after 'impl ${nameTok.text}'`);
+    const targetArgs = this.is('<') ? this.typeArgs().args : null;
+    const open = this.expect('{', `after 'impl ${nameTok.text}${targetArgs ? '<...>' : ''}'`);
     const methods = [];
     while (!this.is('}')) {
       if (this.peek().kind === 'eof') throw this.error("unclosed impl block: expected '}'", open);
@@ -121,12 +194,13 @@ class Parser {
       methods.push(this.fn(false, this.peek(), true));
     }
     this.next();
-    return { kind: 'Impl', target: nameTok.text, targetSpan: nameTok, methods, span: kw };
+    return { kind: 'Impl', target: nameTok.text, targetSpan: nameTok, typeParams, targetArgs, methods, span: kw };
   }
 
   structDecl() {
     this.expect('struct');
     const nameTok = this.ident('a struct name');
+    const typeParams = this.typeParams('a struct');
     const open = this.peek();
     if (this.is('(')) throw this.error(`struct fields go in braces: struct ${nameTok.text} { x: float, y: float }`);
     this.expect('{', `after 'struct ${nameTok.text}'`);
@@ -141,7 +215,7 @@ class Parser {
     }
     if (this.peek().kind === 'eof') throw this.error("unclosed struct: expected '}'", open);
     this.expect('}', 'to close the struct');
-    return { kind: 'Struct', name: nameTok.text, nameSpan: nameTok, fields, span: nameTok };
+    return { kind: 'Struct', name: nameTok.text, nameSpan: nameTok, typeParams, fields, span: nameTok };
   }
 
   /**
@@ -151,6 +225,7 @@ class Parser {
   enumDecl() {
     this.expect('enum');
     const nameTok = this.ident('an enum name');
+    const typeParams = this.typeParams('an enum');
     const open = this.peek();
     this.expect('{', `after 'enum ${nameTok.text}'`);
     const variants = [];
@@ -181,7 +256,7 @@ class Parser {
     }
     if (this.peek().kind === 'eof') throw this.error("unclosed enum: expected '}'", open);
     this.expect('}', 'to close the enum');
-    return { kind: 'Enum', name: nameTok.text, nameSpan: nameTok, variants, span: nameTok };
+    return { kind: 'Enum', name: nameTok.text, nameSpan: nameTok, typeParams, variants, span: nameTok };
   }
 
   fn(exported, startTok, isMethod = false) {
@@ -192,6 +267,11 @@ class Parser {
       throw this.error(`operators can only be defined for a struct, inside its impl block: impl T { fn ${op.text}(self, o: T) -> T { ... } }`);
     }
     const nameTok = isOperator ? this.next() : this.ident(isMethod ? 'a method name' : 'a function name');
+    if (isMethod && this.is('<')) {
+      throw this.error("methods can't have type parameters of their own", this.peek(),
+        'put them on the impl instead: impl<T> Box<T> { ... }, or make it a plain function: fn name<T>(...)');
+    }
+    const typeParams = isMethod ? null : this.typeParams('a function');
     this.expect('(', 'after function name');
     const params = [];
     // A method's first parameter may be `self` (a copy of the value it's
@@ -231,6 +311,7 @@ class Parser {
       kind: 'Fn',
       name: nameTok.text,
       nameSpan: nameTok,
+      typeParams,
       params,
       ret,
       body,
@@ -267,7 +348,7 @@ class Parser {
     return { kind: 'Const', name: nameTok.text, type, init, span: nameTok };
   }
 
-  type() {
+  type(speculative = false) {
     const t = this.peek();
     if (this.eat('fn')) {
       // fn(T, U) -> R: the type of a function value
@@ -295,7 +376,25 @@ class Parser {
       return { kind: 'ArrayType', elem, size, span: join(t, end) };
     }
     const nameTok = this.ident('a type');
+    if (this.is('<')) {
+      // Box<int>. After 'as' this may be a comparison instead: x as int < y
+      const ta = speculative ? this.attempt(() => this.typeArgs()) : this.typeArgs();
+      if (ta) return { kind: 'TypeName', name: nameTok.text, args: ta.args, span: join(nameTok, ta.close) };
+    }
     return { kind: 'TypeName', name: nameTok.text, span: nameTok };
+  }
+
+  /**
+   * After a name in an expression, '<' starts type arguments if what follows
+   * reads as types and is followed by '(' or '.': first<int>(xs),
+   * Option<int>.None. Otherwise it's less-than and nothing is consumed.
+   */
+  exprTypeArgs() {
+    return this.attempt(() => {
+      const ta = this.typeArgs();
+      if (!ta.args.every(typeLike)) return null;
+      return this.is('(') || this.is('.') ? ta : null;
+    });
   }
 
   // ----------------------------------------------------------- statements
@@ -647,7 +746,7 @@ class Parser {
     let e = this.unary();
     while (this.is('as')) {
       this.next();
-      const type = this.type();
+      const type = this.type(true);
       e = { kind: 'Cast', expr: e, to: type, span: join(e.span, type.span) };
     }
     return e;
@@ -694,7 +793,7 @@ class Parser {
           if (!this.eat(',')) break;
         }
         const close = this.expect(')', 'to close the argument list');
-        e = { kind: 'Call', callee: e.name, calleeSpan: e.span, args, span: join(e.span, close) };
+        e = { kind: 'Call', callee: e.name, calleeSpan: e.span, typeArgs: e.typeArgs, args, span: join(e.span, close) };
       } else if (this.is('[')) {
         this.next();
         const lo = this.is('..') || this.is('..=') ? null : this.expr();
@@ -731,9 +830,14 @@ class Parser {
       case 'string':
         this.next();
         return { kind: 'Str', value: t.value, span: t };
-      case 'ident':
+      case 'ident': {
         this.next();
+        if (this.is('<')) {
+          const ta = this.exprTypeArgs();
+          if (ta) return { kind: 'Ident', name: t.text, typeArgs: ta.args, span: join(t, ta.close) };
+        }
         return { kind: 'Ident', name: t.text, span: t };
+      }
       case 'keyword':
         if (t.text === 'true' || t.text === 'false') {
           this.next();

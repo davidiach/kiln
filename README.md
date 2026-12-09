@@ -2,7 +2,7 @@
 
 **A tiny statically typed language that compiles straight to WebAssembly, with a live-coding pixel playground.**
 
-Kiln's compiler is about 4,500 lines of dependency-free JavaScript. It lexes, parses, type-checks and
+Kiln's compiler is about 7,000 lines of dependency-free JavaScript. It lexes, parses, type-checks and
 then writes the WebAssembly binary *byte by byte*: no LLVM, no Binaryen, no `wat2wasm`. It is fast
 enough to recompile on every keystroke, so the playground feels like a fantasy console: type
 code on the left and watch it run at native speed on a 320×240 screen on the right, with sound.
@@ -38,6 +38,10 @@ code on the left and watch it run at native speed on a 320×240 screen on the ri
 <td><img src="docs/img/sort.gif" width="320" alt="Quicksort"><br><sub><b>sort</b>: quicksort one comparison at a time, on a stack of slices</sub></td>
 <td><img src="docs/img/easing.gif" width="320" alt="Easing curves"><br><sub><b>easing</b>: nine easing curves, kept in an array of functions</sub></td>
 </tr>
+<tr>
+<td><img src="docs/img/snake.gif" width="320" alt="Snake"><br><sub><b>snake</b>: snake on a generic <code>Ring&lt;T&gt;</code>, steering itself until you take over</sub></td>
+<td><img src="docs/img/hello.png" width="320" alt="Hello, Kiln"><br><sub><b>hello</b>: where the playground starts</sub></td>
+</tr>
 </table>
 
 Every image above was rendered headlessly by the Kiln CLI, from the programs in [`examples/`](examples): the stills
@@ -54,8 +58,8 @@ offline, from `file://`. There's nothing to install: the project has zero depend
 
 ### The guided tour
 
-New to Kiln? Press **Tour** in the playground (or open `#tour`). Fourteen short lessons cover printing, types,
-drawing, loops, animation, input, functions, arrays, slices, structs, enums, functions as values, sound, and finally the
+New to Kiln? Press **Tour** in the playground (or open `#tour`). Fifteen short lessons cover printing, types,
+drawing, loops, animation, input, functions, arrays, slices, structs, enums, functions as values, generics, sound, and finally the
 WebAssembly your code turns into.
 Each lesson explains one idea, gives you a starter program and sets one small task.
 
@@ -677,6 +681,65 @@ The [easing](examples/easing.kiln) example keeps nine easing curves in an array 
 loop. `shape` is a function that takes a curve, and **SPACE** switches it between easing in, out, and both. You can also
 switch it from the State tab while it runs.
 
+### Generics
+
+Structs, enums and functions can take type parameters in angle brackets. An `impl<T>` adds methods to every
+version of a generic type.
+
+```rust
+enum Option<T> { None, Some(T) }
+struct Ring<T> { items: [T], start: int, n: int }
+
+impl<T> Ring<T> {
+  fn over(items: [T]) -> Ring<T> { return Ring(items, 0, 0); }
+  fn at(self, i: int) -> T { return self.items[(self.start + i) % len(self.items)]; }
+  fn pop_front(var self) -> Option<T> { ... }
+}
+
+// for a ring of any type, == compares
+fn find<T>(r: Ring<T>, x: T) -> Option<int> {
+  for i in 0..r.n { if r.at(i) == x { return Option.Some(i); } }
+  return Option.None;
+}
+
+var cells: [Cell; 704];
+var body: Ring<Cell>;
+
+fn main() {
+  body = Ring.over(cells);                  // T is Cell, from the array
+  let hit = find(body, Cell(3, 4));         // find<Cell>
+  let none: Option<float> = Option.None;    // T is float, from the variable's type
+  let one = Option<int>.Some(1);            // or give the types yourself
+}
+```
+
+- **Types come from the values.** `Box(5)` is a `Box<int>` and `first(xs)` with `xs: [float]` calls `first<float>`.
+  What the values leave open, like the `T` of `Option.None`, comes from the type the result should have: the
+  variable's type, the function's return type, the parameter it's passed to, or the other side of `==`. Otherwise
+  you write the types out, as in `Option<int>.None` or `zero<float>()`. When the values disagree, float beats int:
+  `max_of(1, 2.5)` calls `max_of<float>`, and the `1` becomes `1.0`, as int literals do wherever a float is wanted.
+- **Each set of types gets its own copy.** The compiler makes an instance for every set of types the program uses,
+  like `Ring<Cell>` and `Ring<Dir>`, with its own layout, methods and machine code, and checks and compiles it like
+  code written by hand (C++ and Rust do the same; it's called monomorphization). So generic code costs nothing at run
+  time and can do anything the types allow: `==` on any `T`, `+` and `>` on numbers, `var s: T;` for a zero. In the
+  WebAssembly tab instances have their own names, like `$find<Cell>` and `$Ring<Dir>.pop_front`, and the State tab
+  and `print` show them the same way: `Option<int>.Some(3)`.
+- **Patterns use the plain name.** `match o { Some(Box(v)) => ..., None => ... }` matches an `Option<Box<int>>`, and
+  `Option.Some(...)` works too.
+- **A generic is checked where it's used.** Its type annotations are checked right away, but a body is checked once
+  for each instance, so a mistake shows up when something calls it, naming the instance: `can't apply '+' to int and
+  bool (in add<int>)`. Each mistake is reported once, however many instances find it.
+- **Limits.** Type parameters can't be constrained (there are no traits): an instance whose types don't support an
+  operation is an error inside that instance. Methods can't add type parameters of their own, an `impl` must cover
+  every version of its type (`impl<T> Box<T>`, not `impl Box<int>`), and generic functions can't be used as values,
+  exported, or be `main`, `frame` or `audio`. A generic used with more than 64 sets of types is an error, which catches
+  a function that calls itself with a bigger type each time.
+
+The [snake](examples/snake.kiln) example uses one `Ring<T>` for the snake's body and for the turns you type ahead,
+`Option<Cell>` for the food and `Option<int>` for the best score. Five instances end up as functions in the module
+(`Ring<Cell>.push_front`, `Ring<Cell>.pop_back`, `Ring<Dir>.push_back`, `Ring<Dir>.pop_front` and `find<Cell>`); small
+ones like `at` and `unwrap_or` are inlined, and methods nothing calls are left out.
+
 ### SIMD vectors
 
 ```rust
@@ -931,6 +994,16 @@ A few details I enjoyed:
   enums, structs, ints and bools and compare with brute force: the arms that can never run, whether values are
   missed, the arm the compiled code picks for every value, and that adding the suggested arms completes the match.
   Matches that don't look inside fields keep the simpler interval check and their messages.
+- **Generics are copies, made on demand.** A generic struct, enum or function is kept as a template. When the checker
+  meets `Box<int>`, or a call it can infer types for, it makes an instance: a struct, enum or function with a name
+  like `Box<int>` and a table from `T` to `int` that type annotations consult. A function instance gets its own deep
+  copy of the template's syntax tree, since checking writes types and folded constants into it. The checker's passes
+  run in order (types, impls, signatures, operators, bodies), so an instance made late catches up on the passes it
+  missed. Types are inferred by matching each parameter's annotation against its argument's type, then the annotation
+  of the result against the type the context wants, which the checker passes down from `let x: T`, `return`,
+  assignments, arguments and `==`. In expressions, `name<` starts type arguments only if what follows reads as types
+  (built-in or capitalized names) and ends in `>` followed by `(` or `.`, so `a < b` and `x as int < y` stay
+  comparisons, and a `>>` closing two lists at once is split in two.
 - **Traps know where they came from.** Bounds and division checks call an imported `__trap(site, value)`; the site
   indexes a table the compiler emits, so the runtime can say *which* array, *what* index and *which line*.
 - **Source maps.** Codegen records the Kiln statement behind every instruction. Inlined code keeps the line of the
@@ -975,7 +1048,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 306 tests: language semantics, structs, enums and match, nested patterns, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 321 tests: language semantics, structs, enums and match, nested patterns, generics, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -985,10 +1058,12 @@ from the default branch (enable it under *Settings → Pages → Source: GitHub 
 
 ## Limits and ideas
 
-Kiln is deliberately small. There are no closures (function values are top-level functions only), generics,
-interfaces, heap allocation, string concatenation or modules; arrays are global and fixed-size (slices can point into them, but there's nothing like a growable list). The inliner only handles single-expression bodies, and SIMD has
-no 64-bit integer lanes, so `f64x2` has no bit-casts. Enums can't be generic (there's no `Option<T>`), and floats
-can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. Locals are reused at statement granularity, not per
+Kiln is deliberately small. There are no closures (function values are top-level functions only), traits or
+interfaces (generics can't say what their types must support), heap allocation, string concatenation or modules;
+arrays are global and fixed-size (slices can point into them, but there's nothing like a growable list). The inliner
+only handles single-expression bodies, and SIMD has no 64-bit integer lanes, so `f64x2` has no bit-casts. Floats
+can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. A generic function's body is only checked
+once something uses it. Locals are reused at statement granularity, not per
 instruction, and source maps are per statement too, not per expression. Live edits match state by name, so renaming a
 global resets it.
 
