@@ -6,12 +6,15 @@ export class CompileError extends Error {
    * @param {string} message
    * @param {{line:number,col:number,start:number,end:number}} span
    * @param {string} [hint]
+   * @param {{title: string, edits: {start: number, end: number, old?: string, text: string}[]}} [fix]
+   *   a change to the source that would mend it; `old` is the text an edit expects to replace
    */
-  constructor(message, span, hint) {
+  constructor(message, span, hint, fix) {
     super(message);
     this.name = 'CompileError';
     this.span = span;
     this.hint = hint;
+    if (fix) this.fix = fix;
   }
 }
 

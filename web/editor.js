@@ -147,14 +147,16 @@ export function createEditor(root, { onChange, onRun, onRename }) {
   function hideTip() {
     clearTimeout(hoverTimer);
     if (renaming) return; // the tip is the rename box's caption
-    tip.classList.remove('note');
+    tip.classList.remove('note', 'error');
     tip.hidden = true;
     shownHover = null;
   }
 
-  function showTip(h) {
+  /** The tip under `h`: its text, or `html` when given. */
+  function showTip(h, html) {
     shownHover = h;
-    tip.textContent = h.text;
+    if (html) tip.innerHTML = html;
+    else tip.textContent = h.text;
     tip.hidden = false;
     metrics ??= measure();
     const box = tip.parentElement.getBoundingClientRect();
@@ -177,12 +179,59 @@ export function createEditor(root, { onChange, onRun, onRename }) {
     if (shownHover && at >= shownHover.start && at < shownHover.end) return;
     hideTip();
     hoverTimer = setTimeout(() => {
-      const h = hoverAt(offsetAt(e.clientX, e.clientY));
+      const p = offsetAt(e.clientX, e.clientY);
+      const bad = errorAt(p);
+      if (bad) return showError(bad);
+      const h = hoverAt(p);
       if (h) showTip(h);
     }, 300);
   });
   for (const ev of ['mouseleave', 'mousedown', 'keydown', 'blur']) ta.addEventListener(ev, hideTip);
   addEventListener('resize', () => (metrics = null));
+
+  // ---- errors: their message over the squiggle, and the fix the compiler suggests on Ctrl+.
+  let errs = []; // [{ start, end, line, message?, hint?, fix? }]
+  let errSource = null; // the source the fixes are for
+  const FIX_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘.' : 'Ctrl+.';
+
+  function errorAt(p) {
+    if (p < 0 || ta.value !== errSource) return null;
+    return errs.find((x) => x.message && x.start <= p && p < Math.max(x.end, x.start + 1)) ?? null;
+  }
+
+  function showError(x) {
+    tip.classList.add('error');
+    const html = `<b>${escapeHtml(x.message)}</b>${x.hint ? `<span>help: ${escapeHtml(x.hint)}</span>` : ''}${x.fix ? `<span class="fx">${FIX_KEY} ${escapeHtml(x.fix.title)}</span>` : ''}`;
+    showTip({ start: x.start, end: Math.max(x.end, x.start + 1), text: x.message }, html);
+  }
+
+  /** The fix for the error at the caret, or for one on its line. */
+  function fixAtCaret() {
+    if (ta.value !== errSource) return null;
+    const p = ta.selectionStart;
+    const withFix = errs.filter((x) => x.fix);
+    const at = withFix.find((x) => x.start <= p && p <= Math.max(x.end, x.start + 1));
+    if (at) return at.fix;
+    const line = ta.value.slice(0, p).split('\n').length;
+    return withFix.find((x) => x.line === line)?.fix ?? null;
+  }
+
+  /** Make a fix's edits as one undo step. False if the code has changed since it was suggested. */
+  function applyFix(fix) {
+    if (!fix || ta.value !== errSource || !fix.edits.length) return false;
+    const from = fix.edits[0].start;
+    const to = fix.edits.at(-1).end;
+    let text = '';
+    let at = from;
+    for (const ed of fix.edits) {
+      text += ta.value.slice(at, ed.start) + ed.text;
+      at = ed.end;
+    }
+    ta.focus();
+    ta.setSelectionRange(from, to);
+    insert(text);
+    return true;
+  }
 
   // ---- the name at the caret: mark where it's declared and everywhere it's used
   let useKey = '';
@@ -500,6 +549,14 @@ export function createEditor(root, { onChange, onRun, onRename }) {
       openCompletions(true);
       return;
     }
+    if (mod && e.key === '.' && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      if (!applyFix(fixAtCaret())) {
+        const p = ta.selectionStart;
+        note({ start: p, end: p }, ta.value === errSource && errs.length ? 'no quick fix here' : 'nothing to fix here', 1500);
+      }
+      return;
+    }
     if (e.key === 'F12' && !mod && !e.shiftKey && !e.altKey) {
       if (goToDef(nameAtCaret())) e.preventDefault();
       return;
@@ -585,10 +642,17 @@ export function createEditor(root, { onChange, onRun, onRename }) {
       updateUses();
     },
     /** errors: [{ start, end, line }] */
-    setErrors(errors) {
+    /** errors: [{ start, end, line, message?, hint?, fix? }], from compiling `source`. */
+    setErrors(errors, source = ta.value) {
       marks = errors.map((e) => [e.start, Math.max(e.end, e.start + 1)]);
       errorLines = new Set(errors.map((e) => e.line));
+      errs = errors;
+      errSource = source;
       render();
+    },
+    /** Make the edits of an error's fix, if the code is still what was compiled. */
+    applyFix(fix) {
+      return applyFix(fix);
     },
     goTo(line, col = 1) {
       const lines = ta.value.split('\n');

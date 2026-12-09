@@ -142,8 +142,8 @@ class Parser {
     if (t.kind === 'eof') return 'end of file';
     return `'${t.text}'`;
   }
-  error(msg, tok = this.peek(), hint) {
-    return new CompileError(msg, { start: tok.start, end: tok.end, line: tok.line, col: tok.col }, hint);
+  error(msg, tok = this.peek(), hint, fix) {
+    return new CompileError(msg, { start: tok.start, end: tok.end, line: tok.line, col: tok.col }, hint, fix);
   }
   expect(text, context) {
     if (this.is(text)) return this.next();
@@ -152,7 +152,8 @@ class Parser {
     if ((text === ';' || text === ')') && this.p > 0) {
       const pt = this.prev();
       const at = { start: pt.end, end: pt.end + 1, line: pt.line, col: pt.col + (pt.end - pt.start) };
-      throw new CompileError(`expected '${text}'${context ? ' ' + context : ''}, found ${this.describe(t)}`, at);
+      const fix = text === ';' ? { title: "Add ';'", edits: [{ start: pt.end, end: pt.end, text: ';' }] } : undefined;
+      throw new CompileError(`expected '${text}'${context ? ' ' + context : ''}, found ${this.describe(t)}`, at, undefined, fix);
     }
     throw this.error(`expected '${text}'${context ? ' ' + context : ''}, found ${this.describe(t)}`, t);
   }
@@ -356,7 +357,7 @@ class Parser {
     if (this.eat(':')) type = this.type();
     if (this.eat('=')) init = this.expr();
     this.expect(';', 'after declaration');
-    return { kind: 'Global', mutable, name: nameTok.text, type, init, span: nameTok };
+    return { kind: 'Global', mutable, name: nameTok.text, type, init, span: nameTok, kw };
   }
 
   constDecl() {
@@ -538,8 +539,11 @@ class Parser {
       let guard = null;
       if (this.eat('if')) guard = this.expr();
       if (!this.is('=>')) {
-        const hint = this.is('=') || this.is('->') || this.is(':') ? "arms look like 'Pattern => ...'" : undefined;
-        throw this.error(`expected '=>' after the pattern, found ${this.describe(this.peek())}`, this.peek(), hint);
+        const t = this.peek();
+        const wrong = this.is('=') || this.is('->') || this.is(':');
+        const hint = wrong ? "arms look like 'Pattern => ...'" : undefined;
+        const fix = wrong ? { title: "Change to '=>'", edits: [{ start: t.start, end: t.end, old: t.text, text: '=>' }] } : undefined;
+        throw this.error(`expected '=>' after the pattern, found ${this.describe(t)}`, t, hint, fix);
       }
       const arrow = this.next();
       let body;
@@ -767,7 +771,7 @@ class Parser {
     if (this.eat(':')) type = this.type();
     if (this.eat('=')) init = this.expr();
     this.expect(';', 'after variable declaration');
-    return { kind: 'Let', mutable, name: nameTok.text, type, init, span: nameTok };
+    return { kind: 'Let', mutable, name: nameTok.text, type, init, span: nameTok, kw };
   }
 
   /** A temporary for taking a tuple apart. Its name can't clash: '#' can't be part of a name you write. */
@@ -814,6 +818,7 @@ class Parser {
     const tmp = this.temp();
     const stmts = [{ kind: 'Let', mutable: false, name: tmp, type, init, span: names.span, unpack: names.items.length, pattern }];
     this.unpackFrom(names, tmp, mutable, stmts);
+    for (const s of stmts) s.kw = kw; // where 'let' could become 'var'
     return { kind: 'Multi', stmts, span: kw };
   }
 

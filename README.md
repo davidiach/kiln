@@ -85,6 +85,7 @@ node bin/kiln.js audio examples/sequencer.kiln -t 8 -o loop.wav    # headless au
 node bin/kiln.js gif examples/sort.kiln -t 6 -o sort.gif           # headless animated GIF
 node bin/kiln.js html examples/dodge.kiln -o dodge.html            # a standalone page that plays it
 node bin/kiln.js profile examples/sand.kiln      # the hottest lines over 60 frames
+node bin/kiln.js check mine.kiln --fix           # make the changes the errors suggest
 ```
 
 ### Live edits keep their state
@@ -274,6 +275,10 @@ Typing `(` or `,` in a call shows what's called above the line, with the argumen
 on a value, shows a struct's fields for its constructor and a variant's values, and names the copy of a generic function
 the call uses where the program already uses it (`find<Cell>(r: Ring<Cell>, x: Cell)`). Esc hides it, and
 **Ctrl+Shift+Space** shows it again.
+
+Resting the mouse on a squiggle shows the error and its help. Where there's one likely fix (a misspelled name, a `let`
+that's assigned to, a missing `;`, the arms a match statement is missing; see [Friendly errors](#friendly-errors)),
+**Ctrl+.** makes it, as one undo step, and the Problems panel has a button for it.
 
 ## A taste
 
@@ -1037,6 +1042,25 @@ It also suggests close matches for misspelled names (`unknown function 'pixl'` g
 functions that don't return on every path, and rejects assignments to immutable values, among other things. Runtime
 traps come back with line numbers too: `index 4 is out of bounds for 'grid', which has 4 elements (line 12)`.
 
+Where the mistake has one likely mend, the error carries it as an edit, and the playground's Problems panel shows it
+as a button (**Ctrl+.** with the caret on the error does the same; hovering the squiggle shows the error and the fix):
+
+| The error | The fix |
+| --- | --- |
+| a misspelled name, type, field, method, function or variant | change it to the one suggested |
+| a variant without its enum (`Left`, `Some(3)`) | `Dir.Left`, `Option.Some(3)` |
+| assigning to a `let` (a local, a global, an array, parts of them) | declare it with `var` |
+| a method changing `self` | declare it with `var self` |
+| an `int` where a `float` goes, or the other way round | `n as float`, `(a + b) as int` |
+| `n * 1.5` with an `int` `n` | `n as float * 1.5` |
+| an `int` as a condition | `n != 0`, `(n & 1) != 0` |
+| a missing `;` | add it |
+| an arm written `Up -> ...` or `Up = ...` | `Up => ...` |
+| a match statement that misses cases | an empty arm for each, written the way the others are: `Dir.Down => {}` |
+
+`kiln check --fix` makes the same changes to a file, one at a time and checking again after each, since one fix can
+settle or uncover others, and says what it changed.
+
 ## How it works
 
 ```
@@ -1158,6 +1182,11 @@ A few details I enjoyed:
   from the right: a name's tip, a call's result, an element of an array, a field of a field. Signature help reads the
   same data: it walks back from the caret to the `(` that's still open, counts the commas at that depth (skipping
   strings and nested brackets), and takes the signature from the callee's tip, or its entry in the list.
+- **Fixes are edits that say what they replace.** The checker knows spans, not text, so each fix it makes carries
+  the text it expects to find (`let`, `self`, the misspelled name), and `compile()` checks that against the source;
+  one that doesn't match is dropped rather than risk a wrong edit. Missing match arms are laid out there too, since
+  that needs the source: one per line at the arms' indent when the `}` is on its own line, with a comma added after a
+  last arm that needs one.
 - **Renaming checks itself.** [`src/rename.js`](src/rename.js) replaces the tips that lead to the name's declaration,
   compiles the result, and checks that every tip is still there and leads where it did, shifted by the rename. A
   generic nothing uses isn't checked, so it has no tips; if the old name appears in one, the rename is refused rather
@@ -1207,7 +1236,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 365 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 373 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```

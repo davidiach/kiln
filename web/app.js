@@ -179,7 +179,7 @@ function doCompile() {
     $('#stats').textContent = `${formatBytes(s.bytes)} of wasm · ${s.functions} function${s.functions === 1 ? '' : 's'} (${s.stripped} unused stripped) · compiled in ${r.time.toFixed(1)} ms`;
     refreshTab();
   } else {
-    editor.setErrors(r.errors.map((e) => ({ start: e.span.start, end: e.span.end, line: e.span.line })));
+    editor.setErrors(r.errors.map((e) => ({ start: e.span.start, end: e.span.end, line: e.span.line, message: e.message, hint: e.hint, fix: e.fix })), src);
     showProblems(r.errors);
     $('#stats').textContent = `${r.errors.length} error${r.errors.length === 1 ? '' : 's'}`;
   }
@@ -225,7 +225,9 @@ function showProblems(errors) {
     .slice(0, 20)
     .map(
       (e, i) =>
-        `<button class="problem" data-i="${i}"><b>${e.span.line}:${e.span.col}</b>${escapeHtml(e.message)}${e.hint ? `<i>help: ${escapeHtml(e.hint)}</i>` : ''}</button>`,
+        `<div class="problem-row"><button class="problem" data-i="${i}"><b>${e.span.line}:${e.span.col}</b>${escapeHtml(e.message)}${e.hint ? `<i>help: ${escapeHtml(e.hint)}</i>` : ''}</button>${
+          e.fix ? `<button class="fix" data-i="${i}" title="Make this change (or put the caret on the error and press Ctrl+.)">${escapeHtml(e.fix.title)}</button>` : ''
+        }</div>`,
     )
     .join('');
   if (runner.state === 'running') html += `<div class="problem note">Still running the last version that compiled.</div>`;
@@ -233,6 +235,10 @@ function showProblems(errors) {
   box.querySelectorAll('button.problem').forEach((b) => {
     const e = errors[+b.dataset.i];
     b.addEventListener('click', () => editor.goTo(e.span.line, e.span.col));
+  });
+  box.querySelectorAll('button.fix').forEach((b) => {
+    const e = errors[+b.dataset.i];
+    b.addEventListener('click', () => editor.applyFix(e.fix));
   });
 }
 

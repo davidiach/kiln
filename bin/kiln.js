@@ -3,7 +3,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import { compile, formatError, withSourceMapURL, PRELUDE } from '../src/compiler.js';
+import { compile, formatError, withSourceMapURL, applyFix, PRELUDE } from '../src/compiler.js';
 import { instantiate, takeProfile, profileLines } from '../src/runtime.js';
 import { encodePNG } from '../src/png.js';
 import { GifEncoder } from '../src/gif.js';
@@ -14,7 +14,7 @@ const USAGE = `kiln: a tiny language that compiles to WebAssembly
 
 usage:
   kiln run <file.kiln> [--frames N]      compile and run main() (and N frames)
-  kiln check <file.kiln>                 type-check only
+  kiln check <file.kiln> [--fix]         type-check only; --fix makes the changes the errors suggest
   kiln build <file.kiln> [-o out.wasm]   write the WebAssembly binary and its source map (out.wasm.map)
   kiln wat <file.kiln>                   print the generated WebAssembly text
   kiln render <file.kiln> [-t secs] [-o out.png] [--scale N]
@@ -54,12 +54,54 @@ function load(file, options = {}) {
   return result;
 }
 
+/** Whether compiling got further: past the parser, to a later syntax error, or to no more errors than before. */
+function better(r, r2) {
+  if (r2.ok) return true;
+  const parsed = (x) => x.errors.some((e) => e.origin); // the checker's errors say where they came from
+  if (parsed(r) !== parsed(r2)) return parsed(r2);
+  return parsed(r) ? r2.errors.length <= r.errors.length : r2.errors[0].span.start > r.errors[0].span.start;
+}
+
+/**
+ * Make the fixes the errors suggest, one at a time and checking again after each,
+ * since one fix can settle or reveal others. A fix that doesn't get the program
+ * further is skipped. Writes the file back if anything changed.
+ */
+function fixFile(file) {
+  let source;
+  try {
+    source = readFileSync(file, 'utf8');
+  } catch {
+    return; // load() says so
+  }
+  const skipped = new Set();
+  const made = [];
+  let r = compile(source);
+  for (let i = 0; i < 100 && !r.ok; i++) {
+    const e = r.errors.find((x) => x.fix && !skipped.has(`${x.span.start}:${x.fix.title}`));
+    if (!e) break;
+    const next = applyFix(source, e.fix);
+    const r2 = compile(next);
+    if (!better(r, r2)) {
+      skipped.add(`${e.span.start}:${e.fix.title}`);
+      continue;
+    }
+    made.push(`${file}:${e.span.line}:${e.span.col}: ${e.fix.title} (${e.message})`);
+    source = next;
+    r = r2;
+  }
+  if (!made.length) return;
+  writeFileSync(file, source);
+  for (const m of made) console.log(`fixed ${m}`);
+}
+
 async function main(argv) {
   const [cmd, file, ...rest] = argv;
   if (!cmd || cmd === '-h' || cmd === '--help' || !file) {
     process.stdout.write(USAGE);
     process.exit(cmd ? 0 : 2);
   }
+  if (cmd === 'check' && rest.includes('--fix')) fixFile(file);
   const result = load(file, { profile: cmd === 'profile' });
   const stem = basename(file).replace(/\.kiln$/, '');
   try {

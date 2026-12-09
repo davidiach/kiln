@@ -127,13 +127,17 @@ class Checker {
     this.stage = 0;
   }
 
-  err(msg, span, hint) {
+  err(msg, span, hint, fix) {
     // Each instance of a generic checks the same code again: say a mistake once,
     // and inside instances once per spot, even if the types in the message differ.
     const same = (x) => x.span?.start === span.start && (x.message === msg || (this.note && x.inInstance && x.span.end === span.end));
     if (span && this.errors.some(same)) return;
+    // "unknown name 'spead'" with "did you mean 'speed'?": the fix swaps the name (found in the span by compile())
+    const sug = /^did you mean '([^']+)'\?/.exec(hint ?? '');
+    const bad = [...msg.matchAll(/'([^']+)'/g)].at(-1)?.[1];
+    if (!fix && sug && bad && span) fix = { title: `Change to '${sug[1]}'`, edits: [{ start: span.start, end: span.end, old: bad, find: true, text: sug[1] }] };
     if (this.note) hint = hint ? `${hint} (${this.note})` : this.note;
-    const e = new CompileError(msg, span, hint);
+    const e = new CompileError(msg, span, hint, this.origin === 'user' ? fix : undefined);
     e.inInstance = !!this.note;
     e.origin = this.origin;
     this.errors.push(e);
@@ -1360,12 +1364,14 @@ class Checker {
     const t = this.expr(e);
     if (t !== 'bool' && t !== 'error') {
       let hint = t === 'int' ? 'compare explicitly, e.g. x != 0' : undefined;
+      let fix = t === 'int' ? appendFix(e, ' != 0', "Compare with '!= 0'") : undefined;
       if (isMask(t)) {
         hint = what === 'conditional'
           ? 'a vector comparison gives one bool per lane; choose lane by lane with select(mask, a, b)'
           : 'a vector comparison gives one bool per lane; test them with any(mask) or all(mask)';
       }
-      this.err(`${what} condition must be a bool, found ${t}`, e.span, hint);
+      if (isMask(t)) fix = undefined;
+      this.err(`${what} condition must be a bool, found ${t}`, e.span, hint, fix);
     }
   }
 
@@ -1389,6 +1395,7 @@ class Checker {
         }
         t = this.checkUnpack(s, t);
         s.sym = this.declareLocal(s.name, t, s.mutable, false);
+        s.sym.kw = s.kw;
         if (!s.name.includes('#')) this.declHover(s.sym, s.span);
         return;
       }
@@ -1498,13 +1505,13 @@ class Checker {
         this.unknownName(tgt.name, tgt.span);
       } else if (sym.kind === 'local') {
         if (sym.loopVar) this.err(`can't assign to loop variable '${sym.name}'`, tgt.span);
-        else if (!sym.mutable) this.err(`can't assign twice to immutable variable '${sym.name}'`, tgt.span, `declare it with 'var ${sym.name}' to make it mutable`);
+        else if (!sym.mutable) this.err(`can't assign twice to immutable variable '${sym.name}'`, tgt.span, `declare it with 'var ${sym.name}' to make it mutable`, letToVar(sym));
         targetType = sym.type;
       } else if (sym.kind === 'global') {
         this.fn.globals.add(sym);
         targetType = sym.type;
       } else if (sym.kind === 'const') {
-        this.err(`can't assign to constant '${sym.name}'`, tgt.span, sym.decl.kind === 'Global' ? `declare it with 'var ${sym.name}' to make it mutable` : undefined);
+        this.err(`can't assign to constant '${sym.name}'`, tgt.span, sym.decl.kind === 'Global' ? `declare it with 'var ${sym.name}' to make it mutable` : undefined, letToVar(sym));
       } else if (sym.kind === 'array') {
         this.err(`can't assign to a whole array`, tgt.span, `assign one element at a time: ${sym.name}[i] = ...`);
       } else {
@@ -1548,7 +1555,7 @@ class Checker {
       }
       if (root.indexKind === 'slice') return true; // slices only ever view var arrays
       if (root.indexKind === 'array' && !root.sym.mutable) {
-        this.err(`can't ${act} because '${root.sym.name}' was declared with 'let'`, tgt.span, `declare it with 'var ${root.sym.name}' to make it mutable`);
+        this.err(`can't ${act} because '${root.sym.name}' was declared with 'let'`, tgt.span, `declare it with 'var ${root.sym.name}' to make it mutable`, letToVar(root.sym));
         return false;
       }
       return true;
@@ -1558,9 +1565,11 @@ class Checker {
       if (sym.kind === 'global') return true;
       if (sym.kind === 'local' && sym.mutable && !sym.loopVar) return true;
       if (sym.kind === 'local' && sym.isSelf) {
-        this.err(`can't ${act} because 'self' is a copy here`, tgt.span, "declare the method with 'var self' to let it change the value it's called on");
+        const at = this.fn?.decl?.selfSpan;
+        const fix = at && { title: "Declare the method with 'var self'", edits: [{ start: at.start, end: at.end, old: 'self', text: 'var self' }] };
+        this.err(`can't ${act} because 'self' is a copy here`, tgt.span, "declare the method with 'var self' to let it change the value it's called on", fix);
       } else if (sym.kind === 'local') {
-        this.err(`can't ${act} because '${sym.name}' is immutable`, tgt.span, `declare it with 'var ${sym.name}' to make it mutable`);
+        this.err(`can't ${act} because '${sym.name}' is immutable`, tgt.span, `declare it with 'var ${sym.name}' to make it mutable`, letToVar(sym));
       } else {
         this.err(`can't ${act} because '${sym.name}' is a constant`, tgt.span);
       }
@@ -1876,8 +1885,8 @@ class Checker {
   binaryType(e, lt, rt) {
     const op = e.op;
     if (lt === 'error' || rt === 'error') return 'error';
-    const bad = (hint) => {
-      this.err(`can't apply '${op}' to ${lt} and ${rt}`, e.opSpan ?? e.span, hint);
+    const bad = (hint, fix) => {
+      this.err(`can't apply '${op}' to ${lt} and ${rt}`, e.opSpan ?? e.span, hint, fix);
       return 'error';
     };
     if (isAggregate(lt) || isAggregate(rt)) {
@@ -1903,7 +1912,8 @@ class Checker {
       const t = this.unify(e.left, lt, e.right, rt);
       if (t !== 'int' && t !== 'float') {
         if ((lt === 'int' && rt === 'float') || (lt === 'float' && rt === 'int')) {
-          return bad(`Kiln never converts silently; write 'x as float' or 'x as int'`);
+          // the usual intent: do it in floats
+          return bad(`Kiln never converts silently; write 'x as float' or 'x as int'`, castFix(lt === 'int' ? e.left : e.right, 'float'));
         }
         return bad();
       }
@@ -2077,11 +2087,15 @@ class Checker {
       return want;
     }
     let hint;
-    if ((t === 'int' && want === 'float') || (t === 'float' && want === 'int')) hint = `convert it with 'as ${want}'`;
+    let fix;
+    if ((t === 'int' && want === 'float') || (t === 'float' && want === 'int')) {
+      hint = `convert it with 'as ${want}'`;
+      fix = castFix(e, want);
+    }
     if (t === 'void') {
       this.err(`${ctx}: expected ${want}, but this expression has no value`, e.span);
     } else {
-      this.err(`${ctx}: expected ${want}, found ${t}`, e.span, hint);
+      this.err(`${ctx}: expected ${want}, found ${t}`, e.span, hint, fix);
     }
     return want;
   }
@@ -2338,7 +2352,8 @@ class Checker {
     }
     const E = this.variantOwner(name);
     if (E) {
-      this.err(`unknown function '${name}'`, e.calleeSpan, `'${name}' is a variant of ${E.name}; write ${E.name}.${name}(...)`);
+      this.err(`unknown function '${name}'`, e.calleeSpan, `'${name}' is a variant of ${E.name}; write ${E.name}.${name}(...)`,
+        { title: `Change to '${E.name}.${name}'`, edits: [{ start: e.calleeSpan.start, end: e.calleeSpan.end, old: name, find: true, text: `${E.name}.${name}` }] });
       return 'error';
     }
     const s = suggest(name, [...this.top.keys(), ...Object.keys(INTRINSICS), ...SPECIAL, ...Object.keys(IMPORTS)]);
@@ -2982,18 +2997,24 @@ class Checker {
       const vs = isEnum(st) ? missing.flatMap(([lo, hi]) => st.variants.slice(lo, hi + 1)).map((v) => `${st.name}.${v.name}`) : describeValues(missing, st);
       return this.mightNotMatch(node, listText(vs));
     }
+    // a match statement can take empty arms for what's missing; compile() lays them out
+    const arms = (list) => (node.isStmt && node.endSpan ? { title: list.length === 1 ? `Add ${list[0]} => {}` : `Add the ${list.length} missing arms`, arms: list, close: node.endSpan.start, edits: [] } : undefined);
     if (isEnum(st)) {
       const vs = missing.flatMap(([lo, hi]) => st.variants.slice(lo, hi + 1));
-      const add = vs.slice(0, 3).map((v) => `${variantSketch(v, true)} => ...`).join(', ');
+      // written the way the arms already are: Dir.Up or Up
+      const qualified = node.arms.some((a) => a.patterns.some((p) => p.kind === 'PName' && p.path.length === 2));
+      const sketch = (v) => variantSketch(v, true, qualified ? st.baseName ?? st.name : undefined);
+      const add = vs.slice(0, 3).map((v) => `${sketch(v)} => ...`).join(', ');
       this.err(`this match doesn't handle ${listText(vs.map((v) => `${st.name}.${v.name}`))}`, node.span,
-        `add ${add}${vs.length > 3 ? ', ...' : ''}, or _ => ... for everything else${guards}`);
+        `add ${add}${vs.length > 3 ? ', ...' : ''}, or _ => ... for everything else${guards}`,
+        arms(vs.map(sketch)));
     } else if (st === 'bool') {
       const what = describeValues(missing, st);
-      this.err(`this match doesn't handle ${listText(what)}`, node.span, `add ${what.map((w) => `${w} => ...`).join(', ')}${guards}`);
+      this.err(`this match doesn't handle ${listText(what)}`, node.span, `add ${what.map((w) => `${w} => ...`).join(', ')}${guards}`, arms(what));
     } else {
       const what = describeValues(missing, st);
       this.err(`this match doesn't handle every int: ${listText(what)} ${what.length === 1 ? 'is' : 'are'} missing`, node.span,
-        `add _ => ... for the rest${guards}`);
+        `add _ => ... for the rest${guards}`, arms(['_']));
     }
   }
 
@@ -3416,6 +3437,26 @@ function split(base, heads) {
     out.push([start, hi]);
   }
   return out;
+}
+
+/** 'let' to 'var' where `sym` was declared, if it was declared with a plain let. */
+function letToVar(sym) {
+  const kw = sym.kind === 'local' ? sym.kw : sym.decl?.kw;
+  if (kw?.text !== 'let') return undefined;
+  return { title: `Declare '${sym.name}' with 'var'`, edits: [{ start: kw.start, end: kw.end, old: 'let', text: 'var' }] };
+}
+
+/** `text` after the expression `e`, in parentheses unless it binds tighter than any operator. */
+function appendFix(e, text, title) {
+  const { start, end } = e.span ?? {};
+  if (start === undefined || end <= start) return undefined;
+  if (e.kind === 'Binary' || e.kind === 'Ternary') return { title, edits: [{ start, end: start, text: '(' }, { start: end, end, text: `)${text}` }] };
+  return { title, edits: [{ start: end, end, text }] };
+}
+
+/** x as float, (a + b) as int */
+function castFix(e, want) {
+  return appendFix(e, ` as ${want}`, `Convert with 'as ${want}'`);
 }
 
 function variantSketch(v, asPattern, enumName) {
