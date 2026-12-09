@@ -53,6 +53,9 @@ export const vectorOf = (t, n = 4) => VECTORS.find((v) => VECTOR_INFO[v].lane ==
 
 export const scalarSize = (t) => (t === 'float' ? 8 : isVector(t) ? 16 : 4);
 
+/** True for an enum, or a struct with an enum somewhere among its fields. */
+export const holdsEnum = (t) => isEnum(t) || (isStruct(t) && t.fields.some((f) => holdsEnum(f.type)));
+
 export function leafTypes(t) {
   if (isAggregate(t)) return t.leafTypes;
   return t === 'void' ? [] : [t];
@@ -75,10 +78,11 @@ export function alignOf(t) {
 /**
  * The type every leaf of a struct shares, if it supports arithmetic: 'float',
  * 'int', 'f32x4', 'i32x4' or 'f64x2'. Null for mixed structs (component-wise math
- * isn't defined for them).
+ * isn't defined for them), and for structs holding an enum, even one whose
+ * leaves are all ints: adding enum tags would make values of no variant.
  */
 export function numericKind(t) {
-  if (!isStruct(t)) return null;
+  if (!isStruct(t) || holdsEnum(t)) return null;
   const ls = t.leafTypes;
   for (const k of ['float', 'int', 'f32x4', 'i32x4', 'f64x2']) if (ls.every((l) => l === k)) return k;
   return null;

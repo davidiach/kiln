@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { out, run, errors } from './helpers.js';
+import { out, run, errors, errorsIn } from './helpers.js';
 import { compile } from '../src/compiler.js';
 import { instantiate } from '../src/runtime.js';
+import { readFileSync } from 'node:fs';
 
 const SHAPES = `
 struct Vec2 { x: float, y: float }
@@ -359,4 +360,37 @@ test('enum fields can be unnamed, and a variant pattern without parentheses igno
   has(errors(src), /expected a name, '_' or '\.\.' for a field/);
   const ok = src.replace('Op(_, true) => "?", ', '').replace('fn main() {}', 'fn main() { print(show(Token.Num(4)), show(Token.Op(43, false)), show(Token.End), Token.Op(1, true)); }');
   assert.deepEqual(await run(ok), ['number operator end Token.Op(1, true)']);
+});
+
+test('built-in struct arithmetic is not available for structs that hold an enum', () => {
+  // An enum's tag is an int leaf, but adding tags would make values of no variant.
+  const pre = 'enum E { A, B }\nstruct S { e: E }\nstruct T { s: S, n: int }\n';
+  const fails = (body) => errorsIn(body, pre);
+  assert.match(fails('var s = S(E.B);\n s += s;')[0], /can't apply '\+' to S and S.*S holds an enum/);
+  assert.match(fails('let s = S(E.B);\n let t = s * 2;')[0], /can't apply '\*' to S and int/);
+  assert.match(fails('let t = T(S(E.B), 1);\n let u = t + t;')[0], /T holds an enum/);
+  assert.match(fails('let s = S(E.B);\n let t = -s;')[0], /can't apply '-' to S/);
+  // Equality is still fine.
+  assert.deepEqual(fails('let s = S(E.B);\n let same = s == s;'), []);
+});
+
+test('in the sand example, smoke rises', async () => {
+  // An empty world with one puff of smoke; frames after t = 6, so no taps pour in.
+  const src = readFileSync(new URL('../examples/sand.kiln', import.meta.url), 'utf8')
+    .replace('fn main() {', 'fn main() {\n  world[100 * W + 80] = Cell.Smoke(60);\n}\n\nfn scene() {')
+    .concat(`
+export fn smoke_y() -> int {
+  for i in 0..W * H {
+    match world[i] { Smoke(_) => { return i / W; } _ => {} }
+  }
+  return -1;
+}
+`);
+  const r = compile(src);
+  assert.ok(r.ok, r.ok ? '' : r.errors[0].message);
+  const inst = await instantiate(r, { print: () => {} });
+  inst.main();
+  for (let f = 0; f < 20; f++) inst.frame(10 + f / 60);
+  const y = inst.exports.smoke_y();
+  assert.ok(y >= 0 && y < 90, `the smoke should have risen from row 100, but it is at row ${y}`);
 });

@@ -10,7 +10,7 @@
 import { CompileError, suggest } from './errors.js';
 import { INTRINSICS, IMPORTS, SPECIAL, FOLDABLE, nearest, isBuiltinName, signatureText } from './builtins.js';
 import {
-  isStruct, isEnum, isAggregate, isPlainEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
+  isStruct, isEnum, isAggregate, isPlainEnum, holdsEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
   isVector, isMask, laneType, laneCount, laneNames, maskOf, vectorOf, VECTORS,
 } from './types.js';
 
@@ -1121,7 +1121,10 @@ class Checker {
     if (!ARITH.has(op)) return bad(COMPARE.has(op) ? `define it: impl ${S0} { fn <(self, o: ${S0}) -> bool { ... } } gives < > <= >=` : `'${op}' doesn't work on structs`);
     const S = isStruct(lt) ? lt : rt;
     const kind = numericKind(S);
-    if (!kind) return bad(`built-in arithmetic only covers structs whose fields are all floats or all ints; define it: impl ${S} { fn ${op}(self, o: ${S}) -> ${S} { ... } }`);
+    if (!kind) {
+      const why = holdsEnum(S) ? `${S} holds an enum, and adding or scaling enum values isn't defined` : `built-in arithmetic only covers structs whose fields are all floats or all ints`;
+      return bad(`${why}; define it: impl ${S} { fn ${op}(self, o: ${S}) -> ${S} { ... } }`);
+    }
     if (isStruct(lt) && isStruct(rt)) {
       if (lt !== rt) return bad();
     } else {

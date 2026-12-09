@@ -136,7 +136,7 @@ fn update(x: int, y: int) {
       } else {
         set(x, y, Cell.Smoke(life - 1));
         let d = random(3) - 1;
-        if get(x + d, y - 1) == Cell.Air { sink(x + d, y - 1, x, y); }
+        if get(x + d, y - 1) == Cell.Air { sink(x, y, x + d, y - 1); }
       }
     }
   }
