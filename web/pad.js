@@ -149,7 +149,8 @@ export class TouchPad {
     if (keys.length) this.held.set(id, keys);
     else this.held.delete(id);
     for (const s of this.el.querySelectorAll('[data-key]')) {
-      s.classList.toggle('down', [...this.held.values()].some((ks) => ks.includes(Number(s.dataset.key))));
+      // 'held', not 'down': the down arrow's own class is 'down'
+      s.classList.toggle('held', [...this.held.values()].some((ks) => ks.includes(Number(s.dataset.key))));
     }
   }
 
@@ -206,7 +207,7 @@ export const PAD_CSS = `
 .dpad .down { left: calc(50% - 22px); bottom: 6px; }
 .dpad .left { top: calc(50% - 22px); left: 6px; }
 .dpad .right { top: calc(50% - 22px); right: 6px; }
-.dpad .arrow.down, .pad-btn.down { background: var(--pad-down, #2453d9); color: #fff; }
+.dpad .arrow.held, .pad-btn.held { background: var(--pad-down, #2453d9); color: #fff; }
 .pad-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
 .pad-btn { min-width: 60px; height: 60px; padding: 0 12px; border-radius: 30px; border: 0; font: 600 15px/1 system-ui, sans-serif;
   background: var(--pad-key, rgba(127,127,127,0.22)); color: var(--pad-ink, currentColor); touch-action: none; cursor: pointer; }

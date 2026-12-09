@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { compile } from '../src/compiler.js';
-import { gamepadKeys, dpadKeys, keyLabel, padLayout } from '../web/pad.js';
+import { gamepadKeys, dpadKeys, keyLabel, padLayout, ARROWS, PAD_CSS } from '../web/pad.js';
 import { playerHTML } from '../web/export.js';
 
 const keysOf = (src) => {
@@ -65,4 +65,11 @@ test("a gamepad's d-pad and stick press the arrows; its buttons press the progra
   assert.deepEqual(sorted(gamepadKeys(pad([9]), [32, 13])), [13], 'Start is Enter when the program reads it');
   assert.deepEqual(sorted(gamepadKeys(pad([9]), [82])), [82]);
   assert.deepEqual(sorted(gamepadKeys({ buttons: [], axes: [] }, [32])), []);
+});
+
+test("a held button is marked 'held', which no arrow is named", () => {
+  // the down arrow's class is 'down', so a pressed state called 'down' lit it up for good
+  assert.ok(!Object.values(ARROWS).includes('held'));
+  assert.match(PAD_CSS, /\.dpad \.arrow\.held, \.pad-btn\.held \{/);
+  for (const dir of Object.values(ARROWS)) assert.doesNotMatch(PAD_CSS, new RegExp(`\\.arrow\\.${dir}\\b`));
 });
