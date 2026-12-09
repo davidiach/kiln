@@ -699,7 +699,8 @@ function show(d, v, arrays) {
     const home = sliceHome(arrays, v.ptr, v.len);
     return home ? `${home.arr.name}[${home.k}..${home.k + v.len}]` : `[${v.len} at ${v.ptr}]`;
   }
-  if (d.struct) return `${d.struct}(${d.fields.map(([, fd], j) => show(fd, v[j], arrays)).join(', ')})`;
+  // a tuple's name is its types, (int, float): it shows as (1, 2.0)
+  if (d.struct) return `${d.struct.startsWith('(') ? '' : d.struct}(${d.fields.map(([, fd], j) => show(fd, v[j], arrays)).join(', ')})`;
   const variant = d.variants[v.v];
   if (!variant) return `${d.enum}.? (tag ${v.v})`;
   const fields = variant[1].map(([, fd], j) => show(fd, v.f[j], arrays));

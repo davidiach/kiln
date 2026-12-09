@@ -10,7 +10,7 @@
 import { CompileError, suggest } from './errors.js';
 import { INTRINSICS, IMPORTS, SPECIAL, FOLDABLE, nearest, isBuiltinName, signatureText } from './builtins.js';
 import {
-  isStruct, isEnum, isSlice, sliceOf, holdsSlice, isAggregate, isPlainEnum, holdsEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
+  isStruct, isTuple, isEnum, isSlice, sliceOf, holdsSlice, isAggregate, isPlainEnum, holdsEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
   isVector, isMask, laneType, laneCount, laneNames, maskOf, vectorOf, VECTORS, isFnType, fnTypeName,
 } from './types.js';
 
@@ -38,6 +38,8 @@ export function typeText(n) {
       return `[${typeText(n.elem)}; ...]`;
     case 'FnType':
       return `fn(${n.params.map(typeText).join(', ')})${n.ret ? ` -> ${typeText(n.ret)}` : ''}`;
+    case 'TupleType':
+      return `(${n.elems.map(typeText).join(', ')})`;
   }
   return '?';
 }
@@ -106,6 +108,7 @@ class Checker {
     this.fnSigs = new Map(); // function type name -> { params, ret }
     this.fnRefs = new Set(); // functions used as values outside any function
     this.generics = []; // generic structs, enums and functions: templates for their instances
+    this.tuples = new Map(); // '(int, float)' -> the tuple type: one per list of element types
     this.typeEnv = null; // type parameter -> type, inside an instance of a generic
     this.note = null; // which instance is being checked, for its errors
     // How far run() has got: 1 types resolve, 2 impls declared, 3 signatures known,
@@ -277,7 +280,9 @@ class Checker {
   }
 
   checkTypeNode(n, params) {
-    if (n.kind === 'FnType') {
+    if (n.kind === 'TupleType') {
+      for (const x of n.elems) this.checkTypeNode(x, params);
+    } else if (n.kind === 'FnType') {
       for (const p of n.params) this.checkTypeNode(p, params);
       if (n.ret) this.checkTypeNode(n.ret, params);
     } else if (n.kind === 'SliceType' || n.kind === 'ArrayType') {
@@ -457,6 +462,8 @@ class Checker {
       }
     } else if (n.kind === 'SliceType' && isSlice(t)) {
       this.bindTypes(n.elem, t.elem, names, found, false, fromWant);
+    } else if (n.kind === 'TupleType' && isTuple(t) && t.fields.length === n.elems.length) {
+      n.elems.forEach((q, i) => this.bindTypes(q, t.fields[i].type, names, found, false, fromWant));
     } else if (n.kind === 'FnType' && isFnType(t)) {
       const sig = this.fnSigs.get(t);
       if (!sig || sig.params.length !== n.params.length) return;
@@ -467,6 +474,9 @@ class Checker {
 
   /** Resolve a type annotation to a scalar type name or a struct symbol. */
   valueType(node, inStruct = false, lazy = false) {
+    if (node.kind === 'TupleType') {
+      return this.tupleOf(node.elems.map((x) => this.valueType(x, inStruct, lazy)));
+    }
     if (node.kind === 'FnType') {
       // A function value holds no struct, just which function: like a slice,
       // a struct may name itself in it.
@@ -528,6 +538,29 @@ class Checker {
     } finally {
       [this.typeEnv, this.note, this.origin] = save;
     }
+  }
+
+  /**
+   * The tuple type of these element types: a struct with no name whose
+   * fields are called 0, 1, ..., so t.0 and tuple patterns work like a
+   * struct's fields and patterns. One per list of types, so === compares.
+   */
+  tupleOf(types) {
+    if (types.includes('error')) return 'error';
+    const key = types.map(String).join(', ');
+    let T = this.tuples.get(key);
+    if (!T) {
+      T = {
+        kind: 'struct', tuple: true, name: `(${key})`, fields: types.map((type, i) => ({ name: String(i), type })),
+        state: 'done', methods: new Map(), operators: [], origin: 'user',
+        toString() {
+          return this.name;
+        },
+      };
+      layoutStruct(T);
+      this.tuples.set(key, T);
+    }
+    return T;
   }
 
   /** The type of functions taking `params` and returning `ret`: one name per signature. */
@@ -829,21 +862,36 @@ class Checker {
         return;
       }
       const want = d.type ? this.valueType(d.type) : null;
+      // let (a, b) = ...; is a hidden constant holding the tuple: name it by the pattern
+      const what = d.pattern ? `'${d.pattern}'` : `constant '${sym.name}'`;
       let t = this.expr(d.init, want);
-      if (want) t = this.coerce(d.init, t, want, `constant '${sym.name}'`);
+      if (want) t = this.coerce(d.init, t, want, what);
       if (t === 'void') {
-        this.err(`constant '${sym.name}' has no value`, d.init.span);
+        this.err(`${what} has no value`, d.init.span);
         t = 'error';
       }
       if (t !== 'error' && d.init.constValue === undefined) {
-        this.err(`the value of '${sym.name}' must be known at compile time`, d.init.span, "use 'var' and assign it inside main() instead");
+        this.err(`the value of '${d.pattern ?? sym.name}' must be known at compile time`, d.init.span, "use 'var' and assign it inside main() instead");
         t = 'error';
       }
+      t = this.checkUnpack(d, t);
       sym.type = t;
       sym.value = d.init.constValue;
       sym.untyped = !d.type && t === 'int';
     });
     sym.state = 'done';
+  }
+
+  /** let (a, b) = value; or (a, b) = value;  the value must be a tuple of that many. */
+  checkUnpack(s, t) {
+    if (!s.unpack || t === 'error' || (isTuple(t) && t.fields.length === s.unpack)) return t;
+    const sketch = (n) => `(${Array.from({ length: n }, (_, i) => 'abcdefgh'[i] ?? '_').join(', ')})`;
+    if (isTuple(t)) {
+      this.err(`this tuple has ${t.fields.length} elements, but ${s.unpack} names take it apart`, s.init.span, `write a name or _ for each element: ${sketch(t.fields.length)}`);
+    } else {
+      this.err(`only a tuple can be taken apart into ${sketch(s.unpack)}, not ${article(t)}`, s.init.span);
+    }
+    return 'error';
   }
 
   resolveGlobal(sym) {
@@ -1061,7 +1109,7 @@ class Checker {
         let t;
         if (s.type) {
           t = this.valueType(s.type);
-          if (s.init) this.coerce(s.init, this.expr(s.init, t), t, `'${s.name}'`);
+          if (s.init) this.coerce(s.init, this.expr(s.init, t), t, `'${s.pattern ?? s.name}'`);
           else if (!s.mutable) this.err(`'let ${s.name}' needs a value`, s.span, `use 'var ${s.name}: ${t};' for a variable that starts at zero`);
         } else if (s.init) {
           t = this.expr(s.init);
@@ -1073,6 +1121,7 @@ class Checker {
           this.err(`can't store the result of a function that returns nothing`, s.init.span);
           t = 'error';
         }
+        t = this.checkUnpack(s, t);
         s.sym = this.declareLocal(s.name, t, s.mutable, false);
         return;
       }
@@ -1290,6 +1339,8 @@ class Checker {
         return 'str';
       case 'Placeholder':
         return e.type;
+      case 'Tuple':
+        return this.tupleLit(e, want);
       case 'Ident': {
         const sym = this.lookup(e.name);
         e.sym = sym;
@@ -1460,6 +1511,11 @@ class Checker {
           return 'error';
         }
         const i = t.fields.findIndex((f) => f.name === e.name);
+        if (i < 0 && t.tuple) {
+          const n = t.fields.length;
+          this.err(`this tuple has no element ${e.name}`, e.nameSpan, `it has ${n}: ${t.fields.map((f) => `.${f.name}`).join(', ')}`);
+          return 'error';
+        }
         if (i < 0) {
           const names = t.fields.map((f) => f.name);
           const s = suggest(e.name, names);
@@ -1647,6 +1703,10 @@ class Checker {
       return bad(COMPARE.has(op) ? `define it: impl ${E} { fn <(self, o: ${E}) -> bool { ... } } gives < > <= >=` : `enums only have == and != built in; match on them to work with their fields`);
     }
     const S0 = isStruct(lt) ? lt : rt;
+    if (isTuple(lt) || isTuple(rt)) {
+      const T = isTuple(lt) ? lt : rt;
+      return bad(EQUALITY.has(op) ? undefined : `tuples have no '${op}' built in; work on their elements, like (${T.fields.map((f) => `a.${f.name} ${op} b.${f.name}`).join(', ')})`);
+    }
     if (!ARITH.has(op)) return bad(COMPARE.has(op) ? `define it: impl ${S0} { fn <(self, o: ${S0}) -> bool { ... } } gives < > <= >=` : `'${op}' doesn't work on structs`);
     const S = isStruct(lt) ? lt : rt;
     const kind = numericKind(S);
@@ -1741,6 +1801,28 @@ class Checker {
       this.err(`${ctx}: expected ${want}, found ${t}`, e.span, hint);
     }
     return want;
+  }
+
+  /** (a, b): a tuple. From here on it is a constructor call, as for a struct. */
+  tupleLit(e, want) {
+    const wanted = isTuple(want) && want.fields.length === e.args.length ? want.fields.map((f) => f.type) : [];
+    const types = e.args.map((a, i) => this.expr(a, wanted[i] ?? null));
+    let bad = false;
+    types.forEach((t, i) => {
+      if (t === 'void') {
+        this.err('this has no value, so it can\'t go in a tuple', e.args[i].span);
+        bad = true;
+      } else if (t === 'int' && wanted[i] === 'float' && this.coercible(e.args[i])) {
+        this.toFloat(e.args[i]);
+        types[i] = 'float';
+      }
+    });
+    if (bad || types.includes('error')) return 'error';
+    const T = this.tupleOf(types);
+    e.kind = 'Call';
+    e.callee = T.name;
+    e.ctor = T;
+    return T;
   }
 
   // ------------------------------------------------------------------ calls
@@ -2605,6 +2687,20 @@ class Checker {
       case 'PAt':
         this.bindPattern(p.name, p.span, t, leaves, cx);
         return this.lowerPattern(p.pat, t, leaves, cx);
+      case 'PTuple': {
+        if (t === 'error') {
+          for (const n of patternNames(p)) this.bindPattern(n.name, n.span, 'error', [], cx);
+          return ANY;
+        }
+        if (!isTuple(t)) {
+          // its names still exist, so the arm's body doesn't hear about unknown names too
+          for (const n of patternNames(p)) if (!cx.arm.bindings.some((b) => b.name === n.name)) cx.arm.bindings.push({ name: n.name, type: 'error', leaves: [], span: n.span });
+          return fail(`${subject}, not a tuple`, patternsOf(t));
+        }
+        const fields = t.fields.map((f) => ({ ...f, unnamed: true }));
+        const args = this.fieldPatterns(p, 'this tuple', fields, (i) => leafRange(t.fieldLeaf[i], leafCount(t.fields[i].type)).map((j) => leaves[j]), cx);
+        return args ? { k: 'ctor', c: 0, args } : ANY;
+      }
       case 'PBool':
         if (t === 'error') return ANY;
         if (t === 'int') return fail(`${subject}, and true and false are bools`, 'its patterns are numbers like 1, ranges like 1..=5, or _');
@@ -2655,6 +2751,7 @@ class Checker {
         if (name !== (t.baseName ?? t.name)) this.bindPattern(name, p.span, t, leaves, cx);
         return ANY;
       }
+      if (t.tuple) return fail(`${subject}, so its pattern is a tuple of patterns`, `like (${t.fields.map(() => '_').join(', ')})`);
       return fail(`${subject}, so its pattern is ${t.name}(...) with a pattern for each field`, `like ${t.name}(${t.fields.map((f) => f.name).join(', ')})`);
     }
     if (t === 'int' || t === 'bool') {
@@ -2687,8 +2784,9 @@ class Checker {
     if (p.args.length > n || (!p.rest && p.args.length < n)) {
       const shown = fields.map((f) => (f.unnamed ? f.type : f.name)).join(', ');
       const sketch = (a) => (a.kind === 'PName' && a.path.length === 1 && a.args === null ? a.path[0] : '_');
-      this.err(`${what} has ${n} field${n === 1 ? '' : 's'} (${shown}), but the pattern has ${p.args.length}`, p.span,
-        p.args.length < n ? `use .. to skip the rest: ${what}(${[...p.args.map(sketch), '..'].join(', ')})` : undefined);
+      const word = p.kind === 'PTuple' ? 'element' : 'field';
+      this.err(`${what} has ${n} ${word}${n === 1 ? '' : 's'} (${shown}), but the pattern has ${p.args.length}`, p.span,
+        p.args.length < n ? `use .. to skip the rest: ${p.kind === 'PTuple' ? '' : what}(${[...p.args.map(sketch), '..'].join(', ')})` : undefined);
       cx.node.patternError = true;
       return null;
     }
@@ -2756,6 +2854,7 @@ function flattenOr(p) {
 function patternNames(p) {
   if (p.kind === 'PAt') return [{ name: p.name, span: p.span }, ...patternNames(p.pat)];
   if (p.kind === 'POr') return p.alts.flatMap(patternNames);
+  if (p.kind === 'PTuple') return p.args.flatMap(patternNames);
   if (p.kind !== 'PName') return [];
   if (p.args) return p.args.flatMap(patternNames);
   return p.path.length === 1 ? [{ name: p.path[0], span: p.span }] : [];
@@ -2829,7 +2928,7 @@ function formatPat(q, t, prefix = false, nested = false) {
     });
     return parts.length > 1 && nested ? `(${parts.join(' | ')})` : parts.join(' | ');
   }
-  if (isStruct(t)) return `${t.baseName ?? t.name}(${q.args.map((a, i) => formatPat(a, t.fields[i].type, false, true)).join(', ')})`;
+  if (isStruct(t)) return `${t.tuple ? '' : t.baseName ?? t.name}(${q.args.map((a, i) => formatPat(a, t.fields[i].type, false, true)).join(', ')})`;
   const v = t.variants[q.c];
   const name = prefix ? `${t.baseName ?? t.name}.${v.name}` : v.name;
   if (!v.fields.length) return name;
@@ -3101,7 +3200,7 @@ function foldVectorIntrinsic(name, overload, args) {
 }
 
 function isArrayDecl(item) {
-  return item.kind === 'Global' && (item.type?.kind === 'ArrayType' || item.init?.kind === 'ArrayLit');
+  return item.kind === 'Global' && !item.unpack && (item.type?.kind === 'ArrayType' || item.init?.kind === 'ArrayLit');
 }
 
 function describeTarget(t) {

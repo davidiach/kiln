@@ -740,6 +740,47 @@ The [snake](examples/snake.kiln) example uses one `Ring<T>` for the snake's body
 (`Ring<Cell>.push_front`, `Ring<Cell>.pop_back`, `Ring<Dir>.push_back`, `Ring<Dir>.pop_front` and `find<Cell>`); small
 ones like `at` and `unwrap_or` are inlined, and methods nothing calls are left out.
 
+### Tuples
+
+A tuple groups a few values without declaring a struct: `(3, 2.5)` is an `(int, float)`. Functions return several
+values that way, and `let` takes them apart again.
+
+```rust
+fn divmod(a: int, b: int) -> (int, int) { return (a / b, a % b); }
+
+fn main() {
+  let (q, r) = divmod(17, 5);           // 3 2
+  let pair = divmod(9, 4);
+  print(pair, pair.0, pair.1);          // (2, 1) 2 1
+
+  var x = 1;
+  var y = 2;
+  (x, y) = (y, x);                      // swap: the right side is worked out first
+
+  let ((a, _), ok) = ((1, 2), true);    // nested, and _ skips an element
+  let (w, h): (float, float) = (4, 3);  // the annotation makes the ints floats
+
+  let msg = match (x > y, r) {          // match on several values at once
+    (true, 0) => "bigger, even",
+    (true, _) => "bigger",
+    (false, ..) => "not bigger",
+  };
+}
+```
+
+- **Tuples are values like structs.** They go in variables, arrays (`[(int, int); 8]`), struct fields, enum payloads,
+  generics (`Option<(int, int)>`), function types and constants; `==` and `!=` compare them element by element, and
+  `t.0 = 5` changes one element of a `var`. An exported function returning a tuple gives JavaScript an array.
+- **Taking a tuple apart** works in `let` and `var`, at the top level too (`var (score, lives) = (0, 3);`), and in
+  assignments to any places: `(p.x, arr[i]) = (arr[i], p.x)`. Patterns in `match` take tuples apart the same way and
+  are checked for missing cases like any other pattern.
+- **They cost nothing.** A tuple lives in locals, one per element, like a struct; `let (a, b) = f()` gives `a` and `b`
+  the locals `f`'s result arrived in, without copying, and a swap is a few `local.get`s and `local.set`s.
+- **No one-element tuples.** `(x)` is just `x` in parentheses, so a tuple has at least two elements, and there's no
+  `()`; a function that returns nothing leaves out `->`.
+
+The [snake](examples/snake.kiln) example turns a direction into a step with `let (dx, dy) = delta(d);`.
+
 ### SIMD vectors
 
 ```rust
@@ -1004,6 +1045,12 @@ A few details I enjoyed:
   assignments, arguments and `==`. In expressions, `name<` starts type arguments only if what follows reads as types
   (built-in or capitalized names) and ends in `>` followed by `(` or `.`, so `a < b` and `x as int < y` stay
   comparisons, and a `>>` closing two lists at once is split in two.
+- **Tuples are structs without names.** A tuple type like `(int, float)` is made once per list of element types: a
+  struct whose fields are named `0`, `1` and so on, which `print`, the State tab and patterns show without a name. So
+  layout, locals, memory, `==`, patterns and printing all come from structs. The parser turns `let (a, b) = v;` into
+  `let tuple#1 = v; let a = tuple#1.0; let b = tuple#1.1;` (no name you write can contain `#`, so the temporary can't
+  clash with yours), and codegen lets `a` and `b` take over the temporary's locals, since each element is read once.
+  `(a, b) = (b, a)` becomes a temporary and two assignments, so the right side is worked out first.
 - **Traps know where they came from.** Bounds and division checks call an imported `__trap(site, value)`; the site
   indexes a table the compiler emits, so the runtime can say *which* array, *what* index and *which line*.
 - **Source maps.** Codegen records the Kiln statement behind every instruction. Inlined code keeps the line of the
@@ -1048,7 +1095,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 321 tests: language semantics, structs, enums and match, nested patterns, generics, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 332 tests: language semantics, structs, enums and match, nested patterns, generics, tuples, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -1063,7 +1110,8 @@ interfaces (generics can't say what their types must support), heap allocation, 
 arrays are global and fixed-size (slices can point into them, but there's nothing like a growable list). The inliner
 only handles single-expression bodies, and SIMD has no 64-bit integer lanes, so `f64x2` has no bit-casts. Floats
 can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. A generic function's body is only checked
-once something uses it. Locals are reused at statement granularity, not per
+once something uses it. Tuples have no methods or operator methods of their own (write a struct for that), and
+`+=` can't assign to a tuple of places. Locals are reused at statement granularity, not per
 instruction, and source maps are per statement too, not per expression. Live edits match state by name, so renaming a
 global resets it.
 

@@ -21,6 +21,8 @@
 // comparing their variants and fields.
 
 export const isStruct = (t) => typeof t === 'object' && t !== null && t.kind === 'struct';
+/** A tuple, (int, float): a struct with no name, whose fields are 0, 1, ... */
+export const isTuple = (t) => isStruct(t) && !!t.tuple;
 export const isEnum = (t) => typeof t === 'object' && t !== null && t.kind === 'enum';
 export const isSlice = (t) => typeof t === 'object' && t !== null && t.kind === 'slice';
 /** Structs, enums and slices: values made of several leaves. */
@@ -132,7 +134,8 @@ export function alignOf(t) {
  * leaves are all ints: adding enum tags would make values of no variant.
  */
 export function numericKind(t) {
-  if (!isStruct(t) || holdsEnum(t) || holdsSlice(t)) return null;
+  // tuples have no arithmetic: (1, 2) + (3, 4) is more likely a mistake than a vector
+  if (!isStruct(t) || t.tuple || holdsEnum(t) || holdsSlice(t)) return null;
   const ls = t.leafTypes;
   for (const k of ['float', 'int', 'f32x4', 'i32x4', 'f64x2']) if (ls.every((l) => l === k)) return k;
   return null;

@@ -730,6 +730,7 @@ class FnGen {
     this.slots = new Map(); // local variable symbol -> its wasm locals
     for (const p of sym.paramSyms) this.slots.set(p, leafTypes(p.type).map((_, i) => p.index + i));
     this.declared = []; // variables in scope, innermost last
+    this.unpacking = new Set(); // temps holding a tuple being taken apart (see takeOver)
     this.free = { i32: [], f64: [], v128: [] };
     this.src = gen.sources[sym.origin] ?? [];
     this.lastLine = -1;
@@ -959,12 +960,33 @@ class FnGen {
     return idx;
   }
 
+  /**
+   * `let (a, b) = f()` becomes `let t = f(); let a = t.0; let b = t.1;`, and
+   * each element of t is read once. So rather than copy t.0 into new locals,
+   * `a` takes over the ones holding it: t gives them up (-1) so they are
+   * given back only once, when `a` ends.
+   */
+  takeOver(s) {
+    let root = s.init;
+    while (root?.kind === 'Field' && root.lane === undefined) root = root.target;
+    if (root === s.init || root?.kind !== 'Ident' || !this.unpacking.has(root.sym)) return false;
+    const idx = this.place(s.init).idx;
+    const owner = this.slots.get(root.sym);
+    this.slots.set(root.sym, owner.map((i) => (idx.includes(i) ? -1 : i)));
+    const names = isAggregate(s.sym.type) ? s.sym.type.leafPaths.map((p) => `${s.sym.name}.${p}`) : [s.sym.name];
+    // the slot is named for `a`, not the temp, which was only passing through
+    idx.forEach((slot, i) => this.slotNames[slot].splice(-1, 1, names[i]));
+    this.slots.set(s.sym, idx);
+    this.declared.push(s.sym);
+    return true;
+  }
+
   /** End a scope: variables declared since `mark` give their locals back. */
   endScope(mark) {
     while (this.declared.length > mark) this.release(...this.slots.get(this.declared.pop()));
   }
   release(...idxs) {
-    for (const idx of idxs) this.free[TEMP_POOL[this.localTypes[idx]]].push(idx);
+    for (const idx of idxs) if (idx >= 0) this.free[TEMP_POOL[this.localTypes[idx]]].push(idx);
   }
 
   /** Pop a value of `type` off the stack into fresh temps (one per leaf). */
@@ -1359,6 +1381,8 @@ class FnGen {
     switch (s.kind) {
       case 'Let': {
         const type = s.sym.type;
+        if (s.unpack) this.unpacking.add(s.sym);
+        if (this.takeOver(s)) return;
         if (s.init) this.expr(s.init);
         else leafTypes(type).forEach((t) => this.zero(t));
         // Declared after the initializer, so it can reuse that expression's temporaries.
@@ -2570,7 +2594,7 @@ class FnGen {
   /** Print a value whose leaves are in `locals`, the way you'd write it: Vec3(1.0, 2.0, 3.0), Shape.Empty */
   printLeaves(type, locals) {
     if (isStruct(type)) {
-      this.printText(`${type.name}(`);
+      this.printText(type.tuple ? '(' : `${type.name}(`);
       type.fields.forEach((f, i) => {
         if (i) this.printText(', ');
         const start = type.fieldLeaf[i];

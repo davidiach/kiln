@@ -29,8 +29,11 @@ const join = (a, b) => ({ start: a.start, end: b.end, line: a.line, col: a.col }
 
 const TYPE_WORDS = new Set(['int', 'float', 'bool', 'str', 'f32x4', 'i32x4', 'boolx4', 'f64x2', 'boolx2']);
 
+const typeTextOf = (n) => (n.kind === 'TypeName' ? n.name : 'type');
+
 /** Does this type node look like a type, rather than a variable? Types are built in or Capitalized. */
 function typeLike(n) {
+  if (n.kind === 'TupleType') return n.elems.every(typeLike);
   if (n.kind === 'TypeName') return (TYPE_WORDS.has(n.name) || /^[A-Z]/.test(n.name)) && (n.args ?? []).every(typeLike);
   if (n.kind === 'SliceType') return typeLike(n.elem);
   return n.kind === 'FnType';
@@ -159,7 +162,11 @@ class Parser {
 
   program() {
     const items = [];
-    while (this.peek().kind !== 'eof') items.push(this.item());
+    while (this.peek().kind !== 'eof') {
+      const item = this.item();
+      if (item.kind === 'Multi') items.push(...item.stmts);
+      else items.push(item);
+    }
     return { kind: 'Program', items };
   }
 
@@ -327,6 +334,13 @@ class Parser {
   global() {
     const kw = this.next();
     const mutable = kw.text === 'var';
+    if (this.is('(')) {
+      // let (a, b) = (1, 2); at the top level: a hidden constant holding the
+      // tuple, and a constant (let) or global (var) for each name
+      const m = this.unpackLet(kw, mutable);
+      for (const s of m.stmts) s.kind = 'Global';
+      return m;
+    }
     const nameTok = this.ident('a variable name');
     let type = null;
     let init = null;
@@ -366,6 +380,21 @@ class Parser {
       }
       return { kind: 'FnType', params, ret, span: join(t, end) };
     }
+    if (this.is('(')) {
+      // (int, float): a tuple
+      this.next();
+      const elems = [];
+      while (!this.is(')')) {
+        elems.push(this.type());
+        if (!this.eat(',')) break;
+      }
+      const close = this.expect(')', 'to close the tuple type');
+      if (elems.length < 2) {
+        throw this.error(elems.length ? 'a tuple type needs at least two types' : "'()' isn't a type", t,
+          elems.length ? `for a single ${typeTextOf(elems[0])}, leave out the parentheses` : 'a function that returns nothing has no -> at all');
+      }
+      return { kind: 'TupleType', elems, span: join(t, close) };
+    }
     if (this.eat('[')) {
       const elem = this.type();
       // [T] is a slice: a view of (part of) an array
@@ -404,7 +433,9 @@ class Parser {
     const body = [];
     while (!this.is('}')) {
       if (this.peek().kind === 'eof') throw this.error("unclosed block: expected '}'", open);
-      body.push(this.statement());
+      const st = this.statement();
+      if (st.kind === 'Multi') body.push(...st.stmts);
+      else body.push(st);
     }
     const close = this.next();
     return { kind: 'Block', body, span: open, endSpan: close };
@@ -445,12 +476,12 @@ class Parser {
     const opTok = this.peek();
     if (opTok.kind === 'punct' && ASSIGN_OPS.has(opTok.text)) {
       this.next();
-      if (expr.kind !== 'Ident' && expr.kind !== 'Index' && expr.kind !== 'Field') {
+      if (expr.kind !== 'Ident' && expr.kind !== 'Index' && expr.kind !== 'Field' && expr.kind !== 'Tuple') {
         throw new CompileError("can't assign to this expression", expr.span, 'only variables, fields and array elements can be assigned');
       }
       const value = this.expr();
       this.expect(';', 'after assignment');
-      return { kind: 'Assign', target: expr, op: opTok.text === '=' ? '=' : opTok.text.slice(0, -1), value, span: opTok };
+      return this.assignment(expr, opTok, value);
     }
     if (opTok.kind === 'punct' && (opTok.text === '++' || opTok.text === '--')) {
       throw this.error(`'${opTok.text}' isn't supported; write '+= 1' instead`);
@@ -540,12 +571,14 @@ class Parser {
     const opTok = this.peek();
     if (opTok.kind === 'punct' && ASSIGN_OPS.has(opTok.text)) {
       this.next();
-      if (expr.kind !== 'Ident' && expr.kind !== 'Index' && expr.kind !== 'Field') {
+      if (expr.kind !== 'Ident' && expr.kind !== 'Index' && expr.kind !== 'Field' && expr.kind !== 'Tuple') {
         throw new CompileError("can't assign to this expression", expr.span, 'only variables, fields and array elements can be assigned');
       }
       const value = this.expr();
       end('assignment');
-      return { kind: 'Assign', target: expr, op: opTok.text === '=' ? '=' : opTok.text.slice(0, -1), value, span: opTok };
+      const s = this.assignment(expr, opTok, value);
+      // an arm is its own scope: the temporaries of (a, b) = ... go in a block
+      return s.kind === 'Multi' ? { kind: 'Block', body: s.stmts, span: opTok, endSpan: opTok } : s;
     }
     end('expression');
     return { kind: 'ExprStmt', expr, span: expr.span };
@@ -570,6 +603,21 @@ class Parser {
     if (this.is('(')) {
       this.next();
       const inner = this.alternatives();
+      if (this.is(',')) {
+        // (p, q): a tuple's elements
+        const args = [inner];
+        let rest = false;
+        while (this.eat(',') && !this.is(')')) {
+          if (this.is('..') && [')', ','].includes(this.peek(1).text)) {
+            this.next();
+            rest = true;
+            break;
+          }
+          args.push(this.alternatives());
+        }
+        const close = this.expect(')', 'to close the tuple pattern');
+        return { kind: 'PTuple', args, rest, span: join(t, close) };
+      }
       this.expect(')', 'to close the pattern');
       return inner;
     }
@@ -675,6 +723,7 @@ class Parser {
   letStmt() {
     const kw = this.next();
     const mutable = kw.text === 'var';
+    if (this.is('(')) return this.unpackLet(kw, mutable);
     const nameTok = this.ident('a variable name');
     let type = null;
     let init = null;
@@ -682,6 +731,99 @@ class Parser {
     if (this.eat('=')) init = this.expr();
     this.expect(';', 'after variable declaration');
     return { kind: 'Let', mutable, name: nameTok.text, type, init, span: nameTok };
+  }
+
+  /** A temporary for taking a tuple apart. Its name can't clash: '#' can't be part of a name you write. */
+  temp() {
+    this.temps = (this.temps ?? 0) + 1;
+    return `tuple#${this.temps}`;
+  }
+
+  /** (a, _, (b, c)): the names a tuple is taken apart into. */
+  unpackNames() {
+    const open = this.expect('(');
+    const items = [];
+    while (!this.is(')')) {
+      if (this.is('(')) items.push(this.unpackNames());
+      else {
+        const t = this.ident('a name');
+        items.push({ name: t.text, span: t });
+      }
+      if (!this.eat(',')) break;
+    }
+    const close = this.expect(')', 'to close the names');
+    if (items.length < 2) throw this.error('taking a tuple apart needs at least two names', open, 'for one value, leave out the parentheses');
+    return { items, span: join(open, close) };
+  }
+
+  /**
+   * let (a, b) = value;  is  let tuple#1 = value; let a = tuple#1.0; let b = tuple#1.1;
+   * (the checker makes sure the value is a tuple of two, and says so if not).
+   */
+  unpackLet(kw, mutable) {
+    const names = this.unpackNames();
+    const seen = new Set();
+    const text = (p) => {
+      if (!p.items) {
+        if (p.name !== '_' && seen.has(p.name)) throw new CompileError(`'${p.name}' is bound twice in this pattern`, p.span);
+        seen.add(p.name);
+        return p.name;
+      }
+      return `(${p.items.map(text).join(', ')})`;
+    };
+    const pattern = text(names);
+    const type = this.eat(':') ? this.type() : null;
+    if (!this.is('=')) throw this.error(`'${kw.text} (...)' needs a value to take apart`, this.peek(), `like ${kw.text} (a, b) = pair;`);
+    this.next();
+    const init = this.expr();
+    this.expect(';', 'after variable declaration');
+    const stmts = [];
+    const unpack = (pat, value, type) => {
+      const tmp = this.temp();
+      stmts.push({ kind: 'Let', mutable: false, name: tmp, type, init: value, span: pat.span, unpack: pat.items.length, pattern });
+      pat.items.forEach((item, i) => {
+        const field = { kind: 'Field', target: { kind: 'Ident', name: tmp, span: item.span }, name: String(i), nameSpan: item.span, span: item.span };
+        if (item.items) unpack(item, field, null);
+        else if (item.name !== '_') stmts.push({ kind: 'Let', mutable, name: item.name, type: null, init: field, span: item.span });
+      });
+    };
+    unpack(names, init, type);
+    return { kind: 'Multi', stmts, span: kw };
+  }
+
+  /**
+   * (a, b) = (b, a);  is  let tuple#1 = (b, a); a = tuple#1.0; b = tuple#1.1;
+   * so the whole right side is worked out before anything is assigned.
+   */
+  unpackAssign(target, value, opTok) {
+    const stmts = [];
+    const unpack = (tuple, value) => {
+      const tmp = this.temp();
+      stmts.push({ kind: 'Let', mutable: false, name: tmp, type: null, init: value, span: tuple.span, unpack: tuple.args.length });
+      tuple.args.forEach((t, i) => {
+        const field = { kind: 'Field', target: { kind: 'Ident', name: tmp, span: t.span }, name: String(i), nameSpan: t.span, span: t.span };
+        if (t.kind === 'Tuple') unpack(t, field);
+        else if (t.kind === 'Ident' && t.name === '_') return;
+        else if (t.kind !== 'Ident' && t.kind !== 'Index' && t.kind !== 'Field') {
+          throw new CompileError("can't assign to this expression", t.span, 'only variables, fields and array elements can be assigned');
+        } else stmts.push({ kind: 'Assign', target: t, op: '=', value: field, span: opTok });
+      });
+    };
+    unpack(target, value);
+    return { kind: 'Multi', stmts, span: opTok };
+  }
+
+  /** target = value, or target += value and friends. */
+  assignment(expr, opTok, value) {
+    const op = opTok.text === '=' ? '=' : opTok.text.slice(0, -1);
+    if (expr.kind === 'Tuple') {
+      if (op !== '=') throw new CompileError(`'${opTok.text}' can't assign to a tuple of places`, opTok, 'only = can: (a, b) = (b, a);');
+      return this.unpackAssign(expr, value, opTok);
+    }
+    if (expr.kind !== 'Ident' && expr.kind !== 'Index' && expr.kind !== 'Field') {
+      throw new CompileError("can't assign to this expression", expr.span, 'only variables, fields and array elements can be assigned');
+    }
+    return { kind: 'Assign', target: expr, op, value, span: opTok };
   }
 
   ifStmt() {
@@ -810,8 +952,23 @@ class Parser {
         }
       } else if (this.is('.')) {
         this.next();
-        const nameTok = this.ident('a field name');
-        e = { kind: 'Field', target: e, name: nameTok.text, nameSpan: nameTok, span: join(e.span, nameTok) };
+        const n = this.peek();
+        if (n.kind === 'int' && /^\d+$/.test(n.text)) {
+          // t.0: an element of a tuple
+          this.next();
+          e = { kind: 'Field', target: e, name: n.text, nameSpan: n, span: join(e.span, n) };
+        } else if (n.kind === 'float' && /^\d+\.\d+$/.test(n.text)) {
+          // t.0.1 reads as t . 0.1, so take the number apart
+          this.next();
+          const [a, b] = n.text.split('.');
+          const sa = { ...n, text: a, end: n.start + a.length };
+          const sb = { ...n, text: b, start: n.end - b.length, col: n.col + a.length + 1 };
+          e = { kind: 'Field', target: e, name: a, nameSpan: sa, span: join(e.span, sa) };
+          e = { kind: 'Field', target: e, name: b, nameSpan: sb, span: join(e.span, sb) };
+        } else {
+          const nameTok = this.ident('a field name');
+          e = { kind: 'Field', target: e, name: nameTok.text, nameSpan: nameTok, span: join(e.span, nameTok) };
+        }
       } else {
         return e;
       }
@@ -852,6 +1009,13 @@ class Parser {
         if (t.text === '(') {
           this.next();
           const e = this.expr();
+          if (this.is(',')) {
+            // (a, b): a tuple
+            const args = [e];
+            while (this.eat(',') && !this.is(')')) args.push(this.expr());
+            const close = this.expect(')', 'to close the tuple');
+            return { kind: 'Tuple', args, span: join(t, close) };
+          }
           this.expect(')', 'to close the parenthesis');
           return e;
         }

@@ -190,6 +190,21 @@ let n = Option&lt;int&gt;.Some(3);       // or written out
 let f = first(floats);             // first&lt;float&gt;
 match o { Some(x) =&gt; {} None =&gt; {} }</pre>
         <p>Structs, enums and functions can take type parameters. Types come from the values given, then from the type the result should have (a variable's or parameter's type, the return type, the other side of <code>==</code>), or you write them out; when values disagree, float beats int. Each set of types gets its own copy of the code, checked and compiled like code written by hand, so <code>==</code>, <code>+</code> or <code>var z: T;</code> work wherever the types allow, and cost nothing at run time. A generic's body is checked when something uses it. There are no traits, an <code>impl</code> covers every version of a type (<code>impl&lt;T&gt; Box&lt;T&gt;</code>), and methods can't add type parameters. The snake example runs on a <code>Ring&lt;T&gt;</code>.</p>
+        <h3>Tuples</h3>
+        <pre>fn divmod(a: int, b: int) -&gt; (int, int) {
+  return (a / b, a % b);
+}
+let (q, r) = divmod(17, 5);        // 3 2
+let t = (1, 2.5);                  // (int, float)
+print(t.0, t.1, t);                // 1 2.5 (1, 2.5)
+(x, y) = (y, x);                   // swap
+let ((a, _), ok) = ((1, 2), true); // nested; _ skips
+match (dx, dy) {
+  (0, 0) =&gt; {}
+  (0, _) | (_, 0) =&gt; {}
+  _ =&gt; {}
+}</pre>
+        <p>A tuple groups values without naming a struct: <code>(int, float)</code> is a type, <code>(1, 2.5)</code> a value, and <code>t.0</code> its first element. Tuples go wherever values go (arrays, fields, enum payloads, <code>Option&lt;(int, int)&gt;</code>), compare with <code>==</code>, and are taken apart by <code>let (a, b) = ...</code>, by assigning to <code>(a, b)</code> (the right side is worked out first) and by patterns. A tuple has at least two elements; <code>(x)</code> is just <code>x</code>. Like structs they live in locals, and taking one apart copies nothing.</p>
         <h3>SIMD vectors</h3>
         <pre>let v = f32x4(1.0, 2.0, 3.0, 4.0);  // four 32-bit floats in one register
 let k = i32x4(7);                     // 7 in all four lanes

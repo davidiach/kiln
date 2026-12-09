@@ -95,12 +95,13 @@ fn main() {
   restart();
 }
 
-fn delta(d: Dir) -> Cell {
+// how far one step in direction d moves, as (dx, dy)
+fn delta(d: Dir) -> (int, int) {
   return match d {
-    Up => Cell(0, -1),
-    Down => Cell(0, 1),
-    Left => Cell(-1, 0),
-    Right => Cell(1, 0),
+    Up => (0, -1),
+    Down => (0, 1),
+    Left => (-1, 0),
+    Right => (1, 0),
   };
 }
 
@@ -110,8 +111,8 @@ fn dir_of(k: int) -> Dir {
 
 fn ahead(d: Dir) -> Cell {
   let head = body.at(0);
-  let m = delta(d);
-  return Cell(head.x + m.x, head.y + m.y);
+  let (dx, dy) = delta(d);
+  return Cell(head.x + dx, head.y + dy);
 }
 
 // would moving into c end the game?
@@ -160,9 +161,9 @@ fn step(t: float) {
     // take the next turn typed ahead, unless it would go back into the neck
     match turns.pop_front() {
       Some(d) => {
-        let a = delta(d);
-        let b = delta(heading);
-        if a.x + b.x != 0 || a.y + b.y != 0 { heading = d; }
+        let (ax, ay) = delta(d);
+        let (bx, by) = delta(heading);
+        if ax + bx != 0 || ay + by != 0 { heading = d; }
       }
       None => {}
     }
