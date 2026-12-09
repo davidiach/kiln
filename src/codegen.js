@@ -12,7 +12,7 @@
 
 import { ByteWriter, OPS, SECTION, I32, F64, VOID_BLOCK, valType, valTypeName, f64Text } from './wasm.js';
 import { IMPORTS } from './builtins.js';
-import { isStruct, isEnum, isSlice, isAggregate, leafTypes, numericKind, sizeOf, alignOf, isVector, isMask, laneType, laneCount, shapeOf } from './types.js';
+import { isStruct, isEnum, isSlice, isAggregate, leafTypes, numericKind, sizeOf, alignOf, isVector, isMask, laneType, laneCount, shapeOf, fnTypeName } from './types.js';
 import { printImport, laneValue, returns } from './checker.js';
 
 const textEncoder = new TextEncoder();
@@ -26,7 +26,7 @@ function mayMutate(e) {
   if (Array.isArray(e)) return e.some(mayMutate);
   if (e.mayMutate !== undefined) return e.mayMutate;
   let m = e.kind === 'MethodCall' && e.method?.selfMode === 'var';
-  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'scrutinee', 'arms', 'guard', 'body', 'lo', 'hi']) m ||= mayMutate(e[k]);
+  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'scrutinee', 'arms', 'guard', 'body', 'lo', 'hi', 'fnExpr']) m ||= mayMutate(e[k]);
   if (e.args) for (const a of e.args) m ||= mayMutate(a);
   e.mayMutate = m;
   return m;
@@ -50,7 +50,7 @@ function vlq(n) {
 
 const CHILDREN = [
   'left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'init', 'value', 'start', 'end', 'body', 'args',
-  'scrutinee', 'arms', 'guard', 'iter', 'lo', 'hi',
+  'scrutinee', 'arms', 'guard', 'iter', 'lo', 'hi', 'fnExpr',
 ];
 
 /** The local variables a statement or expression mentions (reads or writes), anywhere inside it. */
@@ -127,7 +127,7 @@ function exprSize(e) {
   if (!e || typeof e !== 'object') return 0;
   if (Array.isArray(e)) return e.reduce((n, x) => n + exprSize(x), 0);
   let n = 1;
-  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'scrutinee', 'arms', 'guard', 'body', 'lo', 'hi']) n += exprSize(e[k]);
+  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'scrutinee', 'arms', 'guard', 'body', 'lo', 'hi', 'fnExpr']) n += exprSize(e[k]);
   if (e.args) for (const a of e.args) n += exprSize(a);
   return n;
 }
@@ -174,7 +174,9 @@ class Generator {
     const ck = this.ck;
 
     // ---- reachability (dead code elimination)
-    const roots = ck.funcs.filter((f) => f === ck.main || f === ck.frame || f === ck.audio || f.exported);
+    // Functions named as values outside any function (in a constant, a
+    // global's or an array's initial value) count as used.
+    const roots = ck.funcs.filter((f) => f === ck.main || f === ck.frame || f === ck.audio || f.exported || ck.fnRefs.has(f));
     const live = new Set();
     const stack = [...roots];
     while (stack.length) {
@@ -184,6 +186,11 @@ class Generator {
       for (const c of f.calls) stack.push(c);
     }
     this.funcs = ck.funcs.filter((f) => live.has(f));
+    // Functions used as values go in the module's table: a function value is
+    // its position there. Position 0 stays empty, so a zero (a variable that
+    // was never given a function) is no function.
+    this.table = this.funcs.filter((f) => f.asValue);
+    this.table.forEach((f, i) => (f.tableIndex = i + 1));
     const usedImports = new Set();
     const usedGlobals = new Set();
     const usedArrays = new Set();
@@ -249,7 +256,7 @@ class Generator {
     };
     let bodies = this.generateBodies();
     const called = new Set();
-    const pending = [...roots];
+    const pending = [...roots, ...this.table];
     while (pending.length) {
       const f = pending.pop();
       if (called.has(f)) continue;
@@ -336,6 +343,10 @@ class Generator {
       );
     }
     section(SECTION.function, 'function', (w) => w.vec(this.funcs, (f) => w.u32(f.typeIdx)));
+    if (this.table.length || this.callsValues) {
+      // funcref, no maximum, room for every function value and the empty slot 0
+      section(SECTION.table, 'table', (w) => w.vec([this.table.length + 1], (n) => w.u8(0x70).u8(0x00).u32(n)));
+    }
     section(SECTION.memory, 'memory', (w) => w.vec([pages], (p) => w.u8(0x00).u32(p)));
     if (allGlobals.length) {
       section(SECTION.global, 'global', (w) =>
@@ -353,6 +364,15 @@ class Generator {
         w.name(e.name).u8(e.kind).u32(e.index);
       }),
     );
+    if (this.table.length) {
+      // one active segment that fills the table from position 1
+      section(SECTION.element, 'element', (w) =>
+        w.vec([this.table], (fs) => {
+          w.u8(0x00).u8(0x41).s32(1).u8(0x0b);
+          w.vec(fs, (f) => w.u32(f.index));
+        }),
+      );
+    }
     section(SECTION.code, 'code', (w) =>
       w.vec(bodies, (fg) => {
         const body = new ByteWriter();
@@ -498,7 +518,10 @@ class Generator {
         stride: sizeOf(a.elem),
         offsets: isAggregate(a.elem) ? a.elem.leafOffsets : [0],
       }));
-    return { globals, arrays, vectors: vectors.length, strings: [...this.strings], dataEnd: this.dataEnd };
+    // A function value is a position in the table: the functions there, in
+    // order, with their types, say which function each position means.
+    const functions = this.table.map((f) => [f.name, fnTypeName(f.params.map((p) => String(p.type)), String(f.ret))]);
+    return { globals, arrays, vectors: vectors.length, strings: [...this.strings], functions, dataEnd: this.dataEnd };
   }
 
   generateBodies() {
@@ -551,6 +574,7 @@ class Generator {
 
   /** The i32/f64 a scalar constant becomes. */
   leafValue(type, v) {
+    if (v?.fnRef) return v.fnRef.tableIndex;
     if (type === 'float') return v;
     if (isVector(type)) return vectorBits(type, v);
     if (type === 'str') return this.intern(v);
@@ -604,6 +628,8 @@ class Generator {
       const params = im.params.map((p) => ` (param ${vt(p)})`).join('');
       out.push(`  (import "env" "${im.name}" (func $${im.name}${params}${results(im.ret === 'void' ? [] : [im.ret])}))`);
     }
+    if (this.table.length || this.callsValues) out.push(`  (table ${this.table.length + 1} funcref)`);
+    if (this.table.length) out.push(`  (elem (i32.const 1) ${this.table.map((f) => `$${f.name}`).join(' ')})`);
     out.push(`  (memory (export "memory") ${pages})`);
     for (const g of globals) {
       const init = g.type === 'float' ? `f64.const ${f64Text(g.value)}` : isVector(g.type) ? `v128.const ${v128Text(g.type, g.value)}` : `i32.const ${g.value}`;
@@ -800,7 +826,15 @@ class FnGen {
         case 'i32':
           this.code.s32(args[0]);
           text += ` ${args[0] | 0}`;
+          if (args[1]) text += `  ;; ${args[1]}`;
           break;
+        case 'indirect': {
+          const [typeIdx, note] = args;
+          this.code.u32(typeIdx).u8(0x00); // table 0
+          text += ` (type ${typeIdx})`;
+          if (note) text += `  ;; ${note}`;
+          break;
+        }
         case 'f64':
           this.code.f64(args[0]);
           text += ` ${f64Text(args[0])}`;
@@ -1670,7 +1704,30 @@ class FnGen {
     }
     if (type === 'float') this.emit('f64.const', v);
     else if (isVector(type)) this.emit('v128.const', type, v);
+    else if (v?.fnRef) this.emit('i32.const', v.fnRef.tableIndex, v.fnRef.name);
     else this.emit('i32.const', this.gen.leafValue(type, v));
+  }
+
+  /**
+   * Call a function value: evaluate it, check it names a function (0 is
+   * none), then the arguments, then call_indirect, which calls whatever
+   * function is at that position in the table.
+   */
+  callIndirect(e) {
+    const sig = e.callSig;
+    this.gen.callsValues = true; // so the module has a table, even an empty one
+    const f = this.temp('int');
+    this.expr(e.fnExpr);
+    this.emit('local.tee', f);
+    this.emit('i32.eqz');
+    this.open('if', VOID_BLOCK);
+    this.trap({ kind: 'nullfn', name: e.callee, line: e.span.line, col: e.span.col });
+    this.close();
+    for (const a of e.args) this.expr(a);
+    this.emit('local.get', f);
+    const params = sig.params.flatMap((t) => leafTypes(t));
+    this.emit('call_indirect', this.gen.typeIndex(params, leafTypes(sig.ret)), e.callee);
+    this.release(f);
   }
 
   /** Leaves the byte offset (index * element size) on the stack, after a bounds check. */
@@ -1930,9 +1987,14 @@ class FnGen {
         this.close();
         return;
       case 'Call':
-        return this.call(e);
       case 'MethodCall':
-        return this.methodCall(e);
+      case 'CallValue':
+        if (e.callSig) return this.callIndirect(e);
+        if (e.kind === 'Call') return this.call(e);
+        if (e.kind === 'MethodCall' && !e.sym) return this.methodCall(e);
+        // through a constant that names the function: a plain call
+        this.callExprs(e.sym, e.args);
+        return;
       case 'Match':
         return this.match(e, e.type);
       case 'Slice':

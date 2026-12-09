@@ -269,6 +269,22 @@ class Parser {
 
   type() {
     const t = this.peek();
+    if (this.eat('fn')) {
+      // fn(T, U) -> R: the type of a function value
+      this.expect('(', "after 'fn' in a function type, like fn(int) -> int");
+      const params = [];
+      while (!this.is(')')) {
+        params.push(this.type());
+        if (!this.eat(',')) break;
+      }
+      let end = this.expect(')', 'to close the parameter types');
+      let ret = null;
+      if (this.eat('->')) {
+        ret = this.type();
+        end = ret.span;
+      }
+      return { kind: 'FnType', params, ret, span: join(t, end) };
+    }
     if (this.eat('[')) {
       const elem = this.type();
       // [T] is a slice: a view of (part of) an array
@@ -632,8 +648,17 @@ class Parser {
         }
         const close = this.expect(')', 'to close the argument list');
         e = { kind: 'MethodCall', receiver: e.target, name: e.name, nameSpan: e.nameSpan, args, span: join(e.span, close) };
+      } else if (this.is('(') && e.kind !== 'Ident') {
+        // calling a function value: ops[i](x), pick()(x)
+        this.next();
+        const args = [];
+        while (!this.is(')')) {
+          args.push(this.expr());
+          if (!this.eat(',')) break;
+        }
+        const close = this.expect(')', 'to close the argument list');
+        e = { kind: 'CallValue', fnExpr: e, args, span: join(e.span, close) };
       } else if (this.is('(')) {
-        if (e.kind !== 'Ident') throw this.error('only named functions can be called');
         this.next();
         const args = [];
         while (!this.is(')')) {

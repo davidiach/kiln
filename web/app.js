@@ -504,7 +504,7 @@ function renderState() {
   note.textContent = !snapshot.length
     ? 'This program has no globals or arrays of its own.'
     : running
-      ? 'Updated as the program runs. Click a number or a bool to change it.'
+      ? 'Updated as the program runs. Click a number, a bool or a function to change it.'
       : 'The values the program ended with.';
   const names = snapshot.map((e) => e.name).join('\n');
   if (body.dataset.names !== names) {
@@ -515,9 +515,11 @@ function renderState() {
   }
   snapshot.forEach((e, i) => {
     const row = body.rows[i];
-    row.querySelector('.ty').textContent = e.type;
+    const ty = row.querySelector('.ty');
+    ty.textContent = e.type;
+    ty.title = e.type; // function types can be long
     const cell = row.querySelector('.val');
-    if (cell.querySelector('input')) return; // being edited
+    if (cell.querySelector('input, select')) return; // being edited
     const before = shownValues.get(e.name);
     shownValues.set(e.name, e.value);
     const canEdit = e.editable && running;
@@ -535,7 +537,12 @@ function renderState() {
 }
 
 function editValue(cell, entry) {
-  const input = document.createElement('input');
+  // a function value picks from the functions of its type; anything else is typed
+  const input = document.createElement(entry.choices ? 'select' : 'input');
+  if (entry.choices) {
+    for (const c of entry.choices) input.add(new Option(c, c));
+    input.addEventListener('change', () => done(true));
+  }
   input.value = entry.exact ?? entry.value;
   input.spellcheck = false;
   input.setAttribute('aria-label', `New value for ${entry.name}`);
@@ -556,7 +563,7 @@ function editValue(cell, entry) {
   input.addEventListener('blur', () => done(false));
   cell.replaceChildren(input);
   input.focus();
-  input.select();
+  if (!entry.choices) input.select();
 }
 
 function renderBytes(r) {

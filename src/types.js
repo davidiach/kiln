@@ -26,6 +26,15 @@ export const isSlice = (t) => typeof t === 'object' && t !== null && t.kind === 
 /** Structs, enums and slices: values made of several leaves. */
 export const isAggregate = (t) => isStruct(t) || isEnum(t) || isSlice(t);
 
+/**
+ * A function value's type is its signature, written out: 'fn(int, int) -> bool'
+ * or 'fn(Vec2)'. As a value it is one i32, the function's index in the
+ * module's table, so it's a scalar like int; the checker keeps what the name
+ * stands for (see Checker.fnSigs).
+ */
+export const isFnType = (t) => typeof t === 'string' && t.startsWith('fn(');
+export const fnTypeName = (params, ret) => `fn(${params.join(', ')})${ret === 'void' ? '' : ` -> ${ret}`}`;
+
 // One slice type per element type, so that === compares them.
 const sliceTypes = { objects: new WeakMap(), names: new Map() };
 

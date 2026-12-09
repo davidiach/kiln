@@ -111,6 +111,7 @@ export const OPS = {
   br_table: [0x0e, 'labels'],
   return: [0x0f],
   call: [0x10, 'func'],
+  call_indirect: [0x11, 'indirect'],
   drop: [0x1a],
   select: [0x1b],
   'local.get': [0x20, 'local'],

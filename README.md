@@ -36,7 +36,7 @@ code on the left and watch it run at native speed on a 320×240 screen on the ri
 </tr>
 <tr>
 <td><img src="docs/img/sort.png" width="320" alt="Quicksort"><br><sub><b>sort</b>: quicksort one comparison at a time, on a stack of slices</sub></td>
-<td><img src="docs/img/hello.png" width="320" alt="Hello, Kiln"><br><sub><b>hello</b>: a guided first program</sub></td>
+<td><img src="docs/img/easing.png" width="320" alt="Easing curves"><br><sub><b>easing</b>: nine easing curves, kept in an array of functions</sub></td>
 </tr>
 </table>
 
@@ -100,12 +100,15 @@ What carries over is matched by name, so a value survives as long as its meaning
 - A slice keeps pointing at the same elements of the array of that name, even if the array moved or grew. If they're
   gone, it starts as declared.
 - A string keeps its text, even if you edited its literal out of the program.
+- A function value keeps naming the function of that name, if the new program still uses it as a value and its type
+  is the same.
 - The status line says what happened, for example `↻ updated, state kept · reset speed · new lives`.
 
 The same information drives the **State** tab next to the console. It shows the program's globals and arrays as it
 runs, flashing whatever just changed. An array of enums is summed up by variant, so the sand world reads as
 `Air ×14997, Water ×1223, Wall ×824, …`. Click a number or a bool to change it: set `best` to 9999 in the arcade game
-and it's on the high-score display the next frame.
+and it's on the high-score display the next frame. A global that holds a function shows its name, and clicking it
+lists the functions of its type to pick from.
 
 ![The State tab, watching the falling-sand world](docs/img/state.png)
 
@@ -210,7 +213,7 @@ fn main() {
 ```
 
 - **Types:** `int` (i32), `float` (f64), `bool`, `str`, structs, enums, SIMD vectors, fixed-size global arrays of any of
-  those except `str`, and [slices](#slices) of those arrays.
+  those except `str`, [slices](#slices) of those arrays, and [functions](#function-values) like `fn(float) -> float`.
 - **No silent conversions.** `int + float` is an error that suggests `as float`. One concession for
   comfort: integer *literals* (and untyped integer constants) adapt to float context, so `x * 2` works when `x` is a float.
 - **`let` is immutable, `var` is mutable.** Assigning to a `let` is a compile error with a fix-it hint.
@@ -534,6 +537,56 @@ fn main() {
 The [quicksort](examples/sort.kiln) example sorts one comparison per step, from a stack of jobs that each hold a slice of
 the bars still to sort; finishing a partition pushes the two slices on either side of the pivot.
 
+### Function values
+
+A top-level function named without calling it is a value. Its type is its signature, written `fn(int, int) -> bool`,
+or just `fn(Vec2)` when it returns nothing. Function values can be stored, passed, returned, compared and called.
+
+```rust
+fn quad(t: float) -> float { return t * t; }
+fn cubic(t: float) -> float { return t * t * t; }
+
+// takes a function and calls it
+fn ease_out(f: fn(float) -> float, t: float) -> float { return 1.0 - f(1.0 - t); }
+
+struct Curve { name: str, f: fn(float) -> float }
+var curves = [Curve("QUAD", quad), Curve("CUBIC", cubic)];
+var shape = ease_out;                    // fn(fn(float) -> float, float) -> float
+
+fn frame(t: float) {
+  for c in curves {
+    let y = shape(c.f, fract(t));        // call it like any function
+    let same = c.f == quad;              // compare with == and !=
+  }
+}
+```
+
+- **They can live anywhere a value can:** locals, parameters, return values, struct fields, enum variants, globals,
+  array elements and slices. `x.f(1)` calls a struct field `f` that holds a function, unless the struct has a method
+  called `f`. Any expression that gives a function can be called, as in `ops[i](x)` or `pick(n)(x)`.
+- **A function value is one `i32`:** the function's position in the module's table. Only functions used as values
+  go in the table, and the call is a `call_indirect`:
+
+  ```wasm
+  (table 3 funcref)
+  (elem (i32.const 1) $quad $cubic)
+  ...
+  i32.const 2  ;; cubic
+  ```
+
+- **Position 0 is "no function."** A function variable that was never set holds it, and calling it traps with the
+  name you called: `called 'shape', which holds no function (line 12)`.
+- **A call through a constant is a plain call.** With `const EASE = quad;`, `EASE(t)` compiles to `call $quad` and can be
+  inlined.
+- **There are no closures.** A function value can't capture local variables, so it's always a top-level function.
+  Built-ins like `sqrt` and methods aren't values, and the error shows a one-line wrapper to write instead. Function
+  values can't be printed or converted with `as`, and exported functions can't take or return them, since JavaScript
+  would pass plain numbers.
+
+The [easing](examples/easing.kiln) example keeps nine easing curves in an array of structs and plots them all with one
+loop. `shape` is a function that takes a curve, and **SPACE** switches it between easing in, out, and both. You can also
+switch it from the State tab while it runs.
+
 ### SIMD vectors
 
 ```rust
@@ -743,6 +796,9 @@ A few details I enjoyed:
   all of them, like `(local $c|row i32)`. Across the examples this cuts locals by 30% (729 to 509) and module size by
   3%; the largest function in `dodge` went from 39 locals to 17. Speed is unchanged, since engines allocate registers
   themselves.
+- **Function values are table positions.** A function named as a value gets a slot in the module's one `funcref`
+  table, which the element section fills from position 1. Calls through a value check for 0 and then use
+  `call_indirect`, whose type the checker has already guaranteed, so the engine's signature check never fails.
 - **Traps know where they came from.** Bounds and division checks call an imported `__trap(site, value)`; the site
   indexes a table the compiler emits, so the runtime can say *which* array, *what* index and *which line*.
 - **Source maps.** Codegen records the Kiln statement behind every instruction. Inlined code keeps the line of the
@@ -787,7 +843,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 241 tests: language semantics, structs, enums and match, slices, methods, operators, inlining, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 259 tests: language semantics, structs, enums and match, slices, function values, methods, operators, inlining, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -797,8 +853,8 @@ from the default branch (enable it under *Settings → Pages → Source: GitHub 
 
 ## Limits and ideas
 
-Kiln is deliberately small. There are no closures, generics, interfaces, heap allocation, string concatenation or
-modules; arrays are global and fixed-size (slices can point into them, but there's nothing like a growable list). The inliner only handles single-expression bodies, and SIMD has
+Kiln is deliberately small. There are no closures (function values are top-level functions only), generics,
+interfaces, heap allocation, string concatenation or modules; arrays are global and fixed-size (slices can point into them, but there's nothing like a growable list). The inliner only handles single-expression bodies, and SIMD has
 no 64-bit integer lanes, so `f64x2` has no bit-casts. Enums can't be generic (there's no `Option<T>`), and a pattern
 can't look inside a field (`Circle(_, 0.0)`); use a guard instead. Locals are reused at statement granularity, not per
 instruction, and source maps are per statement too, not per expression. Live edits match state by name, so renaming a

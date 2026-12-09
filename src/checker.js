@@ -11,7 +11,7 @@ import { CompileError, suggest } from './errors.js';
 import { INTRINSICS, IMPORTS, SPECIAL, FOLDABLE, nearest, isBuiltinName, signatureText } from './builtins.js';
 import {
   isStruct, isEnum, isSlice, sliceOf, holdsSlice, isAggregate, isPlainEnum, holdsEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
-  isVector, isMask, laneType, laneCount, laneNames, maskOf, vectorOf, VECTORS,
+  isVector, isMask, laneType, laneCount, laneNames, maskOf, vectorOf, VECTORS, isFnType, fnTypeName,
 } from './types.js';
 
 const SCALARS = ['int', 'float', 'bool', 'str'];
@@ -23,6 +23,27 @@ const SHIFT = new Set(['<<', '>>', '>>>']);
 const MAX_MEMORY = 64 * 1024 * 1024;
 const INT_MIN = -2147483648;
 const INT_MAX = 2147483647;
+
+/** The constant value of a function: one object per function, so === compares them. */
+export const fnRefValue = (sym) => (sym.refValue ??= { fnRef: sym });
+
+/** Short text for what a call calls, for messages: f, ops[...], b.on. */
+function calleeText(e) {
+  switch (e.kind) {
+    case 'Ident':
+      return e.name;
+    case 'Field':
+      return `${calleeText(e.target)}.${e.name}`;
+    case 'Index':
+      return `${calleeText(e.target)}[...]`;
+    case 'Call':
+      return `${e.callee}(...)`;
+    case 'CallValue':
+    case 'MethodCall':
+      return `${calleeText(e.fnExpr ?? e.receiver)}${e.kind === 'MethodCall' ? `.${e.name}` : ''}(...)`;
+  }
+  return 'function value';
+}
 
 export function check(units) {
   const c = new Checker();
@@ -56,6 +77,8 @@ class Checker {
     this.main = null;
     this.frame = null;
     this.audio = null;
+    this.fnSigs = new Map(); // function type name -> { params, ret }
+    this.fnRefs = new Set(); // functions used as values outside any function
   }
 
   err(msg, span, hint) {
@@ -166,6 +189,14 @@ class Checker {
 
   /** Resolve a type annotation to a scalar type name or a struct symbol. */
   valueType(node, inStruct = false, lazy = false) {
+    if (node.kind === 'FnType') {
+      // A function value holds no struct, just which function: like a slice,
+      // a struct may name itself in it.
+      const params = node.params.map((p) => this.valueType(p, false, true));
+      const ret = node.ret ? this.valueType(node.ret, false, true) : 'void';
+      if (params.includes('error') || ret === 'error') return 'error';
+      return this.fnType(params, ret);
+    }
     if (node.kind === 'SliceType') {
       // A slice doesn't hold its elements, so a struct may hold a slice of itself.
       const elem = this.valueType(node.elem, inStruct, true);
@@ -190,6 +221,23 @@ class Checker {
     const s = suggest(node.name, names);
     this.err(`unknown type '${node.name}'`, node.span, s ? `did you mean '${s}'?` : `types are: ${names.join(', ')}`);
     return 'error';
+  }
+
+  /** The type of functions taking `params` and returning `ret`: one name per signature. */
+  fnType(params, ret) {
+    const name = fnTypeName(params.map(String), String(ret));
+    if (!this.fnSigs.has(name)) this.fnSigs.set(name, { params, ret });
+    return name;
+  }
+
+  /** A function named without calling it: a value of its function type. */
+  fnValue(e, sym) {
+    if (sym.params.some((p) => p.type === 'error') || sym.ret === 'error') return 'error';
+    sym.asValue = true;
+    if (this.fn) this.fn.calls.add(sym);
+    else this.fnRefs.add(sym);
+    e.fnRef = sym;
+    return this.fnType(sym.params.map((p) => p.type), sym.ret);
   }
 
   resolveStruct(s) {
@@ -383,6 +431,10 @@ class Checker {
     if (f.exported && [...f.params.map((p) => p.type), f.ret].some((t) => leafTypes(t === 'error' ? 'void' : t).some(isVector))) {
       this.err(`exported function '${f.name}' can't take or return SIMD vectors`, f.decl.nameSpan ?? f.decl.span,
         "JavaScript has no v128 values; pass the lanes as separate floats or ints instead");
+    }
+    if (f.exported && [...f.params.map((p) => p.type), f.ret].some((t) => leafTypes(t === 'error' ? 'void' : t).some(isFnType))) {
+      this.err(`exported function '${f.name}' can't take or return function values`, f.decl.nameSpan ?? f.decl.span,
+        'JavaScript calls it with plain numbers; pick the function inside Kiln instead, from an int');
     }
   }
 
@@ -839,6 +891,14 @@ class Checker {
   }
 
   unknownName(name, span) {
+    if (isBuiltinName(name)) {
+      const o = INTRINSICS[name]?.[0];
+      const sig = IMPORTS[name] ?? (o ? { params: o[0], ret: o[1] } : null);
+      const ps = sig ? sig.params.map((t, i) => `${'xyzw'[i] ?? `a${i}`}: ${t}`) : null;
+      const wrap = sig ? `fn my_${name}(${ps.join(', ')})${sig.ret === 'void' ? '' : ` -> ${sig.ret}`} { ${sig.ret === 'void' ? '' : 'return '}${name}(${ps.map((p) => p.split(':')[0]).join(', ')}); }` : null;
+      this.err(`'${name}' is built in, so it can't be used as a value`, span, wrap ? `call it, or wrap it in a function of your own: ${wrap}` : 'call it, or wrap the call in a function of your own');
+      return;
+    }
     const v = this.variantOwner(name);
     const s = v ? `${v.name}.${name}` : suggest(name, [...this.visibleNames(), ...Object.keys(INTRINSICS), ...SPECIAL, ...Object.keys(IMPORTS)]);
     this.err(`unknown name '${name}'`, span, s ? `did you mean '${s}'?` : undefined);
@@ -884,8 +944,7 @@ class Checker {
           case 'array':
             return this.arraySlice(e, sym);
           case 'func':
-            this.err(`'${sym.name}' is a function; call it like ${sym.name}(...)`, e.span);
-            return 'error';
+            return this.fnValue(e, sym);
           case 'struct':
             this.err(`'${sym.name}' is a struct type; create a value like ${sym.name}(${sym.fields.map((f) => f.name).join(', ')})`, e.span);
             return 'error';
@@ -948,6 +1007,10 @@ class Checker {
           this.err(`can't convert ${from} to int, because its variants carry fields`, e.span, 'only enums whose variants have no fields convert to int; match on it instead');
           return 'error';
         }
+        if (isFnType(from) || isFnType(to)) {
+          this.err(`can't convert ${from} to ${to}`, e.span, 'a function value can be called, passed around, and compared with == and !=');
+          return 'error';
+        }
         if (from === 'str' || to === 'str' || from === 'void' || isAggregate(from) || isAggregate(to)) {
           this.err(`can't convert ${from} to ${to}`, e.span, isEnum(to) ? `make ${article(to)} with one of its variants, like ${to}.${to.variants[0]?.name}` : undefined);
           return 'error';
@@ -968,12 +1031,34 @@ class Checker {
       }
       case 'Call':
         return this.call(e);
+      case 'CallValue': {
+        const t = this.expr(e.fnExpr);
+        if (t === 'error') {
+          e.args.forEach((a) => this.expr(a));
+          return 'error';
+        }
+        if (!isFnType(t)) {
+          e.args.forEach((a) => this.expr(a));
+          this.err(`${t} values can't be called`, e.fnExpr.span, 'only functions and function values can be called');
+          return 'error';
+        }
+        return this.callValue(e, e.fnExpr, t);
+      }
       case 'MethodCall':
         return this.methodCall(e);
       case 'Field': {
         if (e.target.kind === 'Ident' && !this.lookupLocal(e.target.name)) {
           const E = this.top.get(e.target.name);
-          if (E && E.kind === 'enum') return this.unitVariant(e, E);
+          if (E && E.kind === 'enum' && !E.methods.has(e.name)) return this.unitVariant(e, E);
+          const m = E && (E.kind === 'struct' || E.kind === 'enum') ? E.methods.get(e.name) : null;
+          if (m) {
+            const ps = m.params.map((p) => (p.name === 'self' ? `v: ${E.name}` : `${p.name}: ${p.type}`));
+            const args = m.params.map((p) => p.name).filter((n) => n !== 'self');
+            const call = m.selfMode ? `v.${e.name}(${args.join(', ')})` : `${E.name}.${e.name}(${args.join(', ')})`;
+            this.err(`methods can't be used as values`, e.span,
+              `wrap it in a function: fn ${e.name}_of(${ps.join(', ')})${m.ret === 'void' ? '' : ` -> ${m.ret}`} { ${m.ret === 'void' ? '' : 'return '}${call}; }`);
+            return 'error';
+          }
         }
         const t = this.expr(e.target);
         if (t === 'error') return t;
@@ -1286,13 +1371,17 @@ class Checker {
   call(e) {
     const name = e.callee;
     const local = this.lookupLocal(name);
-    if (local) {
+    const sym = this.top.get(name);
+    if (local || (sym && (sym.kind === 'global' || sym.kind === 'const'))) {
+      // a variable or constant holding a function
+      const callee = { kind: 'Ident', name, span: e.calleeSpan };
+      const t = this.expr(callee);
+      if (isFnType(t)) return this.callValue(e, callee, t);
       e.args.forEach((a) => this.expr(a));
-      this.err(`'${name}' is a variable, not a function`, e.calleeSpan);
+      if (t !== 'error') this.err(local ? `'${name}' is a variable, not a function` : `'${name}' is not a function`, e.calleeSpan);
       return 'error';
     }
     if (isVector(name)) return this.vectorCtor(e, name);
-    const sym = this.top.get(name);
     if (sym && sym.kind === 'struct') {
       this.checkArgs(e, sym.fields.map((f) => f.type), signatureText(name, sym.fields.map((f) => `${f.name}: ${f.type}`), name));
       e.ctor = sym;
@@ -1349,6 +1438,31 @@ class Checker {
     const s = suggest(name, [...this.top.keys(), ...Object.keys(INTRINSICS), ...SPECIAL, ...Object.keys(IMPORTS)]);
     this.err(`unknown function '${name}'`, e.calleeSpan, s ? `did you mean '${s}'?` : undefined);
     return 'error';
+  }
+
+  /**
+   * Call a function value: `fnExpr` gives it and `t` is its type. A value the
+   * checker knows (a constant naming a function) becomes a plain call.
+   */
+  callValue(e, fnExpr, t) {
+    const sig = this.fnSigs.get(t);
+    e.callee = calleeText(fnExpr);
+    if (!this.fn) {
+      e.args.forEach((a) => this.expr(a));
+      this.err(`functions can't be called in constant expressions`, e.span);
+      return 'error';
+    }
+    this.checkArgs(e, sig.params, t);
+    const known = fnExpr.constValue?.fnRef;
+    if (known) {
+      e.sym = known;
+      this.fn.calls.add(known);
+      return sig.ret;
+    }
+    e.fnExpr = fnExpr;
+    e.callSig = sig;
+    this.fn.imports.add('__trap');
+    return sig.ret;
   }
 
   /** Enum.Variant(fields...): a value of the enum. */
@@ -1462,6 +1576,14 @@ class Checker {
     }
     e.callee = `${t.name}.${e.name}`;
     const m = t.methods.get(e.name);
+    const fi = !m && isStruct(t) ? t.fields.findIndex((f) => f.name === e.name && isFnType(f.type)) : -1;
+    if (fi >= 0) {
+      // a field holding a function: call it
+      const field = { kind: 'Field', target: r, name: e.name, nameSpan: e.nameSpan, span: { ...r.span, end: e.nameSpan.end }, fieldIndex: fi };
+      field.type = t.fields[fi].type;
+      this.fold(field);
+      return this.callValue(e, field, field.type);
+    }
     if (!m) {
       this.noMethod(t, e);
       return bail();
@@ -1499,6 +1621,7 @@ class Checker {
       const t = this.expr(a);
       if (t === 'void') this.err(`can't print something that has no value`, a.span);
       else if (holdsSlice(t)) this.err(isSlice(t) ? "can't print a whole slice" : `can't print ${article(t)}, which holds a slice`, a.span, isSlice(t) ? 'print its elements, or its length with len(...)' : undefined);
+      else if (leafTypes(t === 'error' ? 'void' : t).some(isFnType)) this.err(isFnType(t) ? "can't print a function" : `can't print ${article(t)}, which holds a function`, a.span, isFnType(t) ? 'compare it with == to tell which one it is' : undefined);
       else if (t !== 'error') {
         for (const lt of leafTypes(t)) this.fn.imports.add(printImport(lt));
         if (isAggregate(t) || isVector(t)) this.fn.imports.add('__print_s');
@@ -1657,6 +1780,7 @@ class Checker {
         return;
       case 'Ident':
         if (e.sym?.kind === 'const') e.constValue = e.sym.value;
+        else if (e.fnRef) e.constValue = fnRefValue(e.fnRef);
         return;
       case 'Field': {
         if (e.variant) {

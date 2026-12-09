@@ -1,0 +1,116 @@
+// Easing curves. Each one is a function from 0..1 to (about) 0..1, and the
+// panels keep them in an array, as values of type fn(float) -> float, so one
+// loop plots them all. `shape` holds a function too, one that takes a curve:
+// press SPACE (or click) to switch between easing in, out, and both.
+// In the State tab, pick another function for `shape` while it runs.
+
+fn linear(t: float) -> float { return t; }
+fn quad(t: float) -> float { return t * t; }
+fn cubic(t: float) -> float { return t * t * t; }
+fn sine(t: float) -> float { return 1.0 - cos(t * PI / 2.0); }
+fn circ(t: float) -> float { return 1.0 - sqrt(max(0.0, 1.0 - t * t)); }
+fn expo(t: float) -> float { return t <= 0.0 ? 0.0 : pow(2.0, 10.0 * t - 10.0); }
+fn back(t: float) -> float { return t * t * (2.70158 * t - 1.70158); }
+
+fn elastic(t: float) -> float {
+  if t <= 0.0 || t >= 1.0 { return t; }
+  return -pow(2.0, 10.0 * t - 10.0) * sin((t * 10.0 - 10.75) * TAU / 3.0);
+}
+
+fn bounce(t: float) -> float {
+  let u = 1.0 - t; // bounce in is bounce out played backwards
+  var v = 0.0;
+  if u < 1.0 / 2.75 { v = 7.5625 * u * u; }
+  else if u < 2.0 / 2.75 { let w = u - 1.5 / 2.75; v = 7.5625 * w * w + 0.75; }
+  else if u < 2.5 / 2.75 { let w = u - 2.25 / 2.75; v = 7.5625 * w * w + 0.9375; }
+  else { let w = u - 2.625 / 2.75; v = 7.5625 * w * w + 0.984375; }
+  return 1.0 - v;
+}
+
+// The three ways to use an ease-in curve f.
+fn ease_in(f: fn(float) -> float, t: float) -> float { return f(t); }
+fn ease_out(f: fn(float) -> float, t: float) -> float { return 1.0 - f(1.0 - t); }
+fn ease_in_out(f: fn(float) -> float, t: float) -> float {
+  if t < 0.5 { return f(2.0 * t) / 2.0; }
+  return 1.0 - f(2.0 - 2.0 * t) / 2.0;
+}
+
+struct Curve { name: str, f: fn(float) -> float, hue: float }
+
+var curves = [
+  Curve("LINEAR", linear, 0.00), Curve("QUAD", quad, 0.08), Curve("CUBIC", cubic, 0.15),
+  Curve("SINE", sine, 0.30), Curve("CIRC", circ, 0.45), Curve("EXPO", expo, 0.55),
+  Curve("BACK", back, 0.68), Curve("ELASTIC", elastic, 0.80), Curve("BOUNCE", bounce, 0.90),
+];
+var shape = ease_in_out;
+var was_down = false;
+
+const COLS = 3;
+const PW = WIDTH / COLS;    // panel size
+const PH = 72;
+const BOX = 40;             // plot size
+const TOP = 14;
+
+fn next(s: fn(fn(float) -> float, float) -> float) -> fn(fn(float) -> float, float) -> float {
+  if s == ease_in { return ease_out; }
+  if s == ease_out { return ease_in_out; }
+  return ease_in;
+}
+
+fn shape_name() -> str {
+  if shape == ease_in { return "EASE IN"; }
+  if shape == ease_out { return "EASE OUT"; }
+  if shape == ease_in_out { return "EASE IN-OUT"; }
+  return "?";
+}
+
+// Plot y = shape(c.f, x) in a BOX-sized square whose bottom left is (x0, y0).
+fn plot(c: Curve, x0: int, y0: int, color: int) {
+  var px = x0;
+  var py = y0 - (shape(c.f, 0.0) * BOX as float) as int;
+  for i in 1..=BOX {
+    let x = x0 + i;
+    let y = y0 - (shape(c.f, i as float / BOX as float) * BOX as float) as int;
+    line(px, py, x, y, color);
+    px = x;
+    py = y;
+  }
+}
+
+fn panel(c: Curve, x0: int, y0: int, p: float) {
+  let color = hsv(c.hue, 0.65, 1.0);
+  let dim = hsv(c.hue, 0.5, 0.5);
+  let bx = x0 + (PW - BOX - 16) / 2;
+  text(bx, y0 + 4, c.name, color);
+  let by = y0 + 14 + BOX;
+  rect(bx, by - BOX, BOX + 1, BOX + 1, 0x14161c);
+  line(bx, by - BOX, bx + BOX, by - BOX, 0x262a33); // y = 1
+  plot(c, bx, by, dim);
+  // the dot rides the curve, and a puck to the right moves by the same amount
+  let v = shape(c.f, p);
+  let x = bx + (p * BOX as float) as int;
+  let y = by - (v * BOX as float) as int;
+  circle(x, y, 2, color);
+  let tx = bx + BOX + 12;
+  line(tx, by - BOX, tx, by, dim);
+  rect(tx - 4, y - 1, 9, 3, color);
+  // and a bar underneath grows with it
+  rect(bx, by + 4, max(0, (v * (BOX + 20) as float) as int), 3, color);
+}
+
+fn frame(t: float) {
+  let down = key_down(KEY_SPACE) || mouse_down();
+  if down && !was_down { shape = next(shape); }
+  was_down = down;
+
+  clear(0x0b0c10);
+  text(6, 4, shape_name(), 0xffffff);
+  text(WIDTH - text_width("SPACE: NEXT") - 6, 4, "SPACE: NEXT", 0x6a7080);
+  // 0..1 over two seconds, with a pause at each end
+  let p = clamp(fract(t * 0.4) * 1.5 - 0.25, 0.0, 1.0);
+  var i = 0;
+  for c in curves {
+    panel(c, (i % COLS) * PW, TOP + (i / COLS) * PH + 6, p);
+    i += 1;
+  }
+}

@@ -42,6 +42,8 @@ function trapMessage(site, value, extra = {}) {
       return `division by zero${where}`;
     case 'sliceindex':
       return `index ${value} is out of bounds for ${site.name ? `'${site.name}'` : 'a slice'}, which has ${extra.len} element${extra.len === 1 ? '' : 's'}${where}`;
+    case 'nullfn':
+      return `called '${site.name}', which holds no function${where}`;
     case 'slicerange':
       return `can't slice ${extra.lo}${site.inclusive ? `..=${(extra.hi - 1) | 0}` : `..${extra.hi}`} out of ${site.name ? `'${site.name}'` : 'a slice'}, which has ${extra.len} element${extra.len === 1 ? '' : 's'}${where}`;
   }
@@ -256,7 +258,9 @@ export class KilnInstance {
 
 // ------------------------------------------------------------- live reload
 
-const isVectorType = (t) => /x[24]$/.test(t);
+const isVectorType = (t) => ['f32x4', 'i32x4', 'boolx4', 'f64x2', 'boolx2'].includes(t);
+/** A function value's type, like 'fn(int) -> int': its value is a position in the module's table. */
+const isFnTypeName = (t) => typeof t === 'string' && t.startsWith('fn(');
 const zeroLeaf = (t) => (t === 'str' ? '' : isVectorType(t) ? new Uint8Array(16) : 0);
 const leavesOf = (d) => (typeof d === 'string' ? [d] : d.leaves);
 
@@ -423,6 +427,16 @@ export function transferState(from, to) {
     if (arr && home.k + len <= arr.length) return { ptr: arr.addr + home.k * arr.stride, len };
     return len === 0 ? { ptr: 0, len: 0 } : null;
   };
+  // A function value is a position in the table, which an edit can reorder:
+  // it keeps naming the function of the same name, if the new program has
+  // one of that type in its table, and none stays none. Otherwise undefined:
+  // the leaf resets.
+  const moveFn = (idx, t) => {
+    if (idx === 0) return 0;
+    const name = a.functions[idx - 1]?.[0];
+    const k = b.functions.findIndex(([n, ty]) => n === name && ty === t);
+    return k < 0 ? undefined : k + 1;
+  };
   const note = (entry, count) => {
     if (entry.origin !== 'user') return;
     const list = count.reset === 0 ? report.kept : count.kept === 0 ? report.reset : report.partly;
@@ -434,7 +448,7 @@ export function transferState(from, to) {
     : t === 'str' ? readStr(view().getInt32(addr, true))
     : isVectorType(t) ? new Uint8Array(view().buffer.slice(addr, addr + 16))
     : view().getInt32(addr, true);
-  const readOld = readMem(() => ov, text);
+  const readOld = (addr, t) => (isFnTypeName(t) ? moveFn(ov.getInt32(addr, true), t) : readMem(() => ov, text)(addr, t));
   const readNew = readMem(() => nv, newText);
   const writeNew = (addr, t, x) => {
     if (t === 'str') x = addrOf(x); // first: it may grow the memory
@@ -456,6 +470,7 @@ export function transferState(from, to) {
       if (old.v128[i] !== null) return oldVectors[old.v128[i]];
       const e = old.exports[i] && from.exports[old.exports[i]];
       if (!e) return undefined;
+      if (isFnTypeName(oldLeaves[i])) return moveFn(e.value, oldLeaves[i]);
       return oldLeaves[i] === 'str' ? text(e.value) : e.value;
     };
     const getNew = (i) => {
@@ -486,7 +501,7 @@ export function transferState(from, to) {
     const count = { kept: 0, reset: 0, slice: moveSlice };
     const oldLeaves = leavesOf(old.type);
     const newLeaves = leavesOf(arr.type);
-    if (sameType(old.type, arr.type) && !newLeaves.includes('str') && !holdsSliceDesc(arr.type)) {
+    if (sameType(old.type, arr.type) && !newLeaves.some((t) => t === 'str' || isFnTypeName(t)) && !holdsSliceDesc(arr.type)) {
       // Same element type: copy the bytes.
       new Uint8Array(newMem.buffer, arr.addr, n * arr.stride).set(new Uint8Array(oldMem.buffer, old.addr, n * old.stride));
       count.kept = 1;
@@ -598,6 +613,7 @@ function show(d, v, arrays) {
     if (d === 'float') return formatFloat(Number(v.toPrecision(7))); // short enough to scan
     if (d === 'bool') return v ? 'true' : 'false';
     if (d === 'str') return JSON.stringify(v);
+    if (isFnTypeName(d)) return v ?? 'none';
     return v === undefined ? `${d}(?)` : showVector(d, v);
   }
   if (d.slice) {
@@ -625,10 +641,12 @@ export function inspectState(inst, { items = 8 } = {}) {
   const mem = inst.exports.memory;
   const view = new DataView(mem.buffer);
   const text = (ptr) => decoder.decode(new Uint8Array(mem.buffer, ptr + 4, view.getInt32(ptr, true)));
+  const fnName = (idx) => (idx === 0 ? null : st.functions[idx - 1]?.[0] ?? `#${idx}`);
   const read = (addr, t) =>
     t === 'float' ? view.getFloat64(addr, true)
     : t === 'str' ? text(view.getInt32(addr, true))
     : isVectorType(t) ? new Uint8Array(mem.buffer.slice(addr, addr + 16))
+    : isFnTypeName(t) ? fnName(view.getInt32(addr, true))
     : view.getInt32(addr, true);
   const out = [];
   for (const g of st.globals) {
@@ -637,13 +655,18 @@ export function inspectState(inst, { items = 8 } = {}) {
     const get = (i) => {
       if (g.v128[i] !== null) return vectors[g.v128[i]];
       const e = inst.exports[g.exports[i]];
-      return leaves[i] === 'str' ? text(e.value) : e.value;
+      return leaves[i] === 'str' ? text(e.value) : isFnTypeName(leaves[i]) ? fnName(e.value) : e.value;
     };
     const value = decode(g.type, get);
     const entry = { name: g.name, kind: 'global', type: typeName(g.type), value: show(g.type, value, st.arrays), editable: false };
     if (['int', 'float', 'bool'].includes(g.type)) {
       entry.editable = true;
       entry.exact = g.type === 'bool' ? (value ? 'true' : 'false') : formatFloat(value).replace(/\.0$/, g.type === 'int' ? '' : '.0');
+    } else if (isFnTypeName(g.type)) {
+      // any function of its type that the program uses as a value
+      entry.editable = true;
+      entry.exact = value ?? 'none';
+      entry.choices = ['none', ...st.functions.filter(([, t]) => t === g.type).map(([n]) => n)];
     }
     out.push(entry);
   }
@@ -674,14 +697,23 @@ export function inspectState(inst, { items = 8 } = {}) {
 
 /**
  * Set a global of type int, float or bool from text, as typed in an
- * inspector. Returns an error message, or null when it worked.
+ * inspector, or a function value from the name of a function (one in the
+ * program's table, of the right type) or none. Returns an error message, or
+ * null when it worked.
  */
 export function pokeState(inst, name, input) {
-  const g = inst.compiled.state?.globals.find((x) => x.name === name && x.origin === 'user');
-  if (!g || !['int', 'float', 'bool'].includes(g.type)) return `${name} can't be edited here`;
+  const st = inst.compiled.state;
+  const g = st?.globals.find((x) => x.name === name && x.origin === 'user');
+  const fn = g && isFnTypeName(g.type);
+  if (!g || (!fn && !['int', 'float', 'bool'].includes(g.type))) return `${name} can't be edited here`;
   const s = String(input).trim();
   let v;
-  if (g.type === 'bool') {
+  if (fn) {
+    const names = st.functions.filter(([, t]) => t === g.type).map(([n]) => n);
+    if (s === 'none') v = 0;
+    else if (names.includes(s)) v = st.functions.findIndex(([n, t]) => n === s && t === g.type) + 1;
+    else return names.length ? `expected none or one of: ${names.join(', ')}` : 'expected none: no other function of this type is used as a value';
+  } else if (g.type === 'bool') {
     if (s !== 'true' && s !== 'false') return 'expected true or false';
     v = s === 'true' ? 1 : 0;
   } else {

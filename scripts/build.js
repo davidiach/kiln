@@ -23,6 +23,7 @@ const EXAMPLES = [
   ['particles', 'Particle fountain'],
   ['sand', 'Falling sand (enums)'],
   ['sort', 'Quicksort (slices)'],
+  ['easing', 'Easing curves (function values)'],
   ['sequencer', 'Step sequencer (sound)'],
   ['synth', 'Synthesizer (audio(t))'],
   ['dodge', 'Stardust (a game, with sound)'],

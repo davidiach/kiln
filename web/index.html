@@ -143,6 +143,18 @@ sum(grid[10..20])              // also [a..=b], [a..] and [..b]
 let row = screen[y * WIDTH..(y + 1) * WIDTH];
 row[x] = 0xffffff;             // writes go to the array</pre>
         <p>A slice is a pointer and a length, so passing and returning one is cheap. Reading, writing and slicing are bounds-checked. Slices can be locals, parameters, return values, fields, globals and array elements; a global slice starts out empty. A struct can hold a slice of itself, like <code>struct Node { val: int, kids: [Node] }</code>. Only <code>var</code> arrays can be sliced, because a slice can write, but <code>for</code> and <code>len</code> work on <code>let</code> arrays too. Slices have no <code>==</code> and print element by element. The quicksort example keeps a stack of slices still to sort.</p>
+        <h3>Function values</h3>
+        <pre>fn quad(t: float) -&gt; float { return t * t; }
+fn ease_out(f: fn(float) -&gt; float, t: float) -&gt; float {
+  return 1.0 - f(1.0 - t);       // call a function you were given
+}
+var ease = quad;                 // a function named without () is a value
+var curves: [fn(float) -&gt; float; 2] = [quad, cubic];
+ease_out(ease, 0.5)
+curves[i](t)                     // any expression that gives a function
+if ease == quad { ... }          // compare with == and !=
+struct Button { on: fn() }       // b.on() calls the field</pre>
+        <p>The type of a function value is its signature: <code>fn(int, int) -&gt; bool</code>, or <code>fn(Vec2)</code> for one that returns nothing. Function values can be locals, parameters, return values, fields, enum variants, globals and array elements. Only top-level functions are values: there are no closures, and built-ins and methods need a small wrapper function. A function variable that was never set holds no function, and calling it stops the program with its name and line. Under the hood a function value is its position in the module's table, called with <code>call_indirect</code>; a call through a constant is a plain call. The easing example keeps its curves in an array.</p>
         <h3>SIMD vectors</h3>
         <pre>let v = f32x4(1.0, 2.0, 3.0, 4.0);  // four 32-bit floats in one register
 let k = i32x4(7);                     // 7 in all four lanes
