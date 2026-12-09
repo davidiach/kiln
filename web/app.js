@@ -9,6 +9,7 @@ import { highlightWat, escapeHtml } from './highlight.js';
 import { createTour } from './tour.js';
 import { makeScreen } from './lessons.js';
 import { Recorder, MAX_SECONDS } from './recorder.js';
+import { playerHTML } from './export.js';
 
 const $ = (s) => document.querySelector(s);
 const EXAMPLES = window.KILN_EXAMPLES ?? [];
@@ -407,24 +408,30 @@ window.claude?.use?.('downloads')?.then(
   () => {},
 );
 
+/** Hand the viewer a file: through the viewer's downloads capability if there is one, else a download link. */
+function offerFile(name, blob) {
+  if (viewerDownloads) {
+    viewerDownloads.save({ filename: name, data: blob }).catch((e) => {
+      if (e?.code !== 'declined') printLines([`couldn't save ${name} here (${e?.message ?? e})`]);
+    });
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+const programName = () => ($('#filename').textContent || 'program.kiln').replace(/\.kiln$/, '');
+
 /** Save the GIF, and show it in the console with a button to save it again. */
 function saveRecording({ gif, seconds, frames, limit }) {
   showRecordIdle();
-  const name = ($('#filename').textContent || 'program.kiln').replace(/\.kiln$/, '') + '.gif';
+  const name = programName() + '.gif';
   const blob = new Blob([gif], { type: 'image/gif' });
   const url = URL.createObjectURL(blob);
-  const save = () => {
-    if (viewerDownloads) {
-      viewerDownloads.save({ filename: name, data: blob }).catch((e) => {
-        if (e?.code !== 'declined') printLines([`couldn't save ${name} here (${e?.message ?? e}); right-click the picture to save it`]);
-      });
-      return;
-    }
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    a.click();
-  };
+  const save = () => offerFile(name, blob);
   const stopped = limit === 'time' ? ` (stopped at ${MAX_SECONDS} s)` : limit === 'size' ? ' (stopped at the size limit)' : '';
   const div = line(`Recorded ${name}: ${seconds.toFixed(1)} s, ${frames} frame${frames === 1 ? '' : 's'}, ${formatBytes(gif.length)}${stopped} · `, 'sys rec');
   const button = document.createElement('button');
@@ -687,6 +694,23 @@ try {
   inFrame = window.self !== window.top;
 } catch {}
 if (inFrame) $('#share').hidden = true;
+
+// Export: the program as one standalone page that plays it, without the editor.
+if (!window.KILN_PLAYER) $('#export').hidden = true;
+let exportTimer = 0;
+$('#export').addEventListener('click', () => {
+  const btn = $('#export');
+  const name = programName();
+  const r = compile(editor.value, { filename: `${name}.kiln` });
+  clearTimeout(exportTimer);
+  if (r.ok) {
+    offerFile(`${name}.html`, new Blob([playerHTML({ name, compiled: r, player: window.KILN_PLAYER })], { type: 'text/html' }));
+    btn.textContent = 'Exported';
+  } else {
+    btn.textContent = 'Fix errors first';
+  }
+  exportTimer = setTimeout(() => (btn.textContent = 'Export'), 1800);
+});
 
 $('#share').addEventListener('click', async () => {
   const data = await encode(editor.value);

@@ -79,6 +79,7 @@ node bin/kiln.js build examples/fire.kiln         # write fire.wasm and its sour
 node bin/kiln.js render examples/raymarch.kiln -t 3 -o shot.png   # headless screenshot
 node bin/kiln.js audio examples/sequencer.kiln -t 8 -o loop.wav    # headless audio recording
 node bin/kiln.js gif examples/sort.kiln -t 6 -o sort.gif           # headless animated GIF
+node bin/kiln.js html examples/dodge.kiln -o dodge.html            # a standalone page that plays it
 node bin/kiln.js profile examples/sand.kiln      # the hottest lines over 60 frames
 ```
 
@@ -185,6 +186,13 @@ up to 30 seconds. `kiln gif examples/sand.kiln -t 4 --from 1` does the same head
 The encoder in [`src/gif.js`](src/gif.js) is about 400 lines with no dependencies. Programs that draw with a few
 colors come out exactly and small: four seconds of falling sand at 320×240 take 221 KB. See
 [How it works](#how-it-works) for what it does with the rest.
+
+### Export a standalone page
+
+**Export** downloads the program as one HTML file that plays it, without the editor: the screen, scaled to fit, with
+the keyboard, mouse and sound, a restart button and full screen. Anything the program prints shows under the screen,
+and a runtime error shows on it, with its line. The file works offline, from `file://`, and is about 70 KB plus the
+program's module: 83 KB for the dodge game. `kiln html examples/dodge.kiln` writes the same page.
 
 ## A taste
 
@@ -792,7 +800,7 @@ source ──lex──▶ tokens ──parse──▶ AST ──check──▶ t
 | [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version |
 | [`src/sound.js`](src/sound.js), [`src/synth.js`](src/synth.js) | The sound spec, and an offline synth with a WAV encoder |
 | [`src/png.js`](src/png.js), [`src/gif.js`](src/gif.js) | PNG screenshots, and animated GIFs for the CLI and the playground's GIF button |
-| [`web/`](web) | The playground: editor, worker runner with a watchdog, live edits, audio, inspector tabs (console, state, profile, WebAssembly, bytes), the guided tour |
+| [`web/`](web) | The playground: editor, worker runner with a watchdog, live edits, audio, inspector tabs (console, state, profile, WebAssembly, bytes), the guided tour, GIF recording, and the standalone player that Export writes |
 | [`scripts/build.js`](scripts/build.js) | A 40-line bundler, then inlines everything into one HTML file |
 
 A few details I enjoyed:
@@ -834,6 +842,10 @@ A few details I enjoyed:
   entry. Full-screen gradients like `plasma` come out within 1 level per channel on average, but cost about 1 MB a
   second at 320×240. The tests decode every GIF with a separate decoder, and Chromium's own decoder agrees with it frame for
   frame.
+- **An exported page is its own worker.** The page's script ([`web/player.js`](web/player.js), bundled) checks
+  whether it is running in a window. If so, it starts a Web Worker from its own text
+  (`document.currentScript.textContent`), so the runtime ships once and a stuck program can still be stopped. In the
+  worker, the same script runs the program.
 - **Traps know where they came from.** Bounds and division checks call an imported `__trap(site, value)`; the site
   indexes a table the compiler emits, so the runtime can say *which* array, *what* index and *which line*.
 - **Source maps.** Codegen records the Kiln statement behind every instruction. Inlined code keeps the line of the
@@ -878,7 +890,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 279 tests: language semantics, structs, enums and match, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, GIF recording, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 284 tests: language semantics, structs, enums and match, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, GIF recording, exported pages, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```

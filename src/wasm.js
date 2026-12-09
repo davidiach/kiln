@@ -282,3 +282,25 @@ export function f64Text(x) {
   if (Object.is(x, -0)) return '-0';
   return String(x);
 }
+
+/**
+ * The binary with a "sourceMappingURL" custom section appended, so browser
+ * devtools can show and step through the Kiln source. The section goes at
+ * the end, so the code's byte offsets (which the map refers to) don't move.
+ */
+export function withSourceMapURL(binary, url) {
+  const content = new ByteWriter().name('sourceMappingURL').name(url);
+  const section = new ByteWriter().u8(0).sized(content);
+  const out = new Uint8Array(binary.length + section.length);
+  out.set(binary);
+  out.set(section.bytes, binary.length);
+  return out;
+}
+
+/** A source map as a data: URL, so it travels inside the binary. */
+export function sourceMapDataURL(map) {
+  const bytes = new TextEncoder().encode(JSON.stringify(map));
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `data:application/json;base64,${btoa(bin)}`;
+}

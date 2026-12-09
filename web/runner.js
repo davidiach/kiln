@@ -2,7 +2,7 @@
 // input forwarding, and a watchdog that kills programs that hang.
 
 import { createHost } from './host.js';
-import { withSourceMapURL, sourceMapDataURL } from '../src/compiler.js';
+import { withSourceMapURL, sourceMapDataURL } from '../src/wasm.js';
 
 const KEYMAP = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, ' ': 32, Enter: 13, Escape: 27, Shift: 16 };
 const START_LIMIT_MS = 10000;

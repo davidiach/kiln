@@ -79,16 +79,24 @@ function checkInline(name, js) {
   return js;
 }
 
-export function build() {
+/** The playground as one HTML string. */
+export function buildHTML() {
   const examples = EXAMPLES.map(([id, title]) => ({ id, title, code: readFileSync(at('examples', `${id}.kiln`), 'utf8') }));
   const worker = bundle('web/worker.js');
+  // the standalone player that the Export button puts in a page; it's inlined there too
+  const player = checkInline('player bundle', bundle('web/player.js'));
   const app = checkInline('app bundle', bundle('web/app.js'));
   const css = readFileSync(at('web/style.css'), 'utf8');
-  const data = `window.KILN_EXAMPLES = ${scriptJSON(examples)};\nwindow.KILN_WORKER = ${scriptJSON(worker)};`;
+  const data = `window.KILN_EXAMPLES = ${scriptJSON(examples)};\nwindow.KILN_WORKER = ${scriptJSON(worker)};\nwindow.KILN_PLAYER = ${scriptJSON(player)};`;
   const html = readFileSync(at('web/index.html'), 'utf8')
     .split('/*__CSS__*/').join(css)
     .split('//__DATA__').join(data)
     .split('//__APP__').join(app);
+  return html;
+}
+
+export function build() {
+  const html = buildHTML();
   mkdirSync(at('dist'), { recursive: true });
   writeFileSync(at('dist/index.html'), html);
   return { bytes: html.length };

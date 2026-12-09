@@ -7,6 +7,7 @@ import { compile, formatError, withSourceMapURL, PRELUDE } from '../src/compiler
 import { instantiate, takeProfile, profileLines } from '../src/runtime.js';
 import { encodePNG } from '../src/png.js';
 import { GifEncoder } from '../src/gif.js';
+import { playerHTML } from '../web/export.js';
 import { renderSounds, encodeWav } from '../src/synth.js';
 
 const USAGE = `kiln: a tiny language that compiles to WebAssembly
@@ -22,6 +23,7 @@ usage:
                                          run headless and record the screen as an animated GIF
   kiln audio <file.kiln> [-t secs] [-o out.wav]
                                          run headless and record the sound as WAV
+  kiln html <file.kiln> [-o out.html]    write a standalone web page that plays the program
   kiln profile <file.kiln> [--frames N] [--top N]
                                          count how often each line runs and show the hottest
 `;
@@ -93,6 +95,14 @@ async function main(argv) {
         for (let i = 0; i <= frames; i++) inst.frame(i / 60);
         writeFileSync(out, encodePNG(inst.pixels(), inst.width, inst.height, scale));
         console.log(`wrote ${out} (t = ${secs}s)`);
+        break;
+      }
+      case 'html': {
+        const out = arg(rest, '-o', `${stem}.html`);
+        const { bundle } = await import('../scripts/build.js');
+        const html = playerHTML({ name: stem, compiled: result, player: bundle('web/player.js') });
+        writeFileSync(out, html);
+        console.log(`wrote ${out} (${(html.length / 1024).toFixed(0)} KB, with ${result.binary.length} bytes of wasm)`);
         break;
       }
       case 'gif': {
