@@ -512,15 +512,22 @@ showPause();
 // there and the globals as they are at that point. Every step runs the frame
 // again from its start (see debugFrame in runtime.js), so stepping never
 // changes the program itself: stopping shows the whole frame again.
-let debugging = null; // { frame, stop, waiting, seen: Map of the locals shown before }
+let debugging = null; // { frame, stop, waiting, state: the debug build's, seen: Map of the locals shown before }
 
 /** How a function shows in the call stack: functions written as values are named after the one they're written in. */
 const fnLabel = (name) => (name.includes('#') ? `fn in ${name.slice(0, name.indexOf('#'))}` : name) + '()';
 
-/** What to run up to from the stop `at` (null: the frame's start): see debugFrame. */
+/**
+ * What to run up to from the stop `at` (null: the frame's start), see debugFrame. Going back
+ * is the same as going on: each step runs the frame again from its start, so it can stop anywhere.
+ */
 function goalFor(kind, at) {
+  const lines = editor.breakpoints;
+  if (kind === 'cursor') return { after: at?.step ?? 0, depth: -1, lines: lines.add(editor.caretLine) };
+  if (kind === 'back') return { before: at.step, depth: at.depth, lines };
+  if (kind === 'back-continue') return { before: at.step, depth: -1, lines };
   const depth = !at ? (kind === 'continue' ? -1 : Infinity) : { into: Infinity, over: at.depth, out: at.depth - 1, continue: -1 }[kind];
-  return { after: at?.step ?? 0, depth, lines: editor.breakpoints };
+  return { after: at?.step ?? 0, depth, lines };
 }
 
 /** Start stepping through the frame shown: stop at its first line, or with 'continue' at the first breakpoint. */
@@ -538,19 +545,26 @@ function startDebug(kind = 'into') {
     return flashNote(`couldn't build the program for stepping: ${e.message}`);
   }
   if (!r.ok) return flashNote(`couldn't build the program for stepping: ${r.errors[0].message}`);
-  debugging = { frame: at.cur, stop: null, waiting: true, seen: new Map() };
+  debugging = { frame: at.cur, stop: null, waiting: true, state: r.state, seen: new Map(), aim: aimOf(kind) };
   runner.debug(r, goalFor(kind, null));
   $('#timeline').hidden = true;
   $('#debugbar').hidden = false;
-  $('#dbg-label').textContent = `frame ${at.cur} · running to the first line…`;
+  $('#dbg-label').textContent = `frame ${at.cur} · running to ${kind === 'into' || kind === 'over' ? 'the first line' : kind === 'cursor' ? `line ${editor.caretLine}` : 'the first breakpoint'}…`;
   selectTab('state');
 }
 
 function debugStep(kind) {
-  if (!debugging) return startDebug(kind);
+  if (!debugging) return kind.startsWith('back') ? undefined : startDebug(kind);
   if (debugging.waiting || !debugging.stop || debugging.stop.error) return;
   debugging.waiting = true;
+  debugging.aim = aimOf(kind);
   runner.debug(null, goalFor(kind, debugging.stop));
+}
+
+/** What a step is looking for, if it might not find it before the frame ends. */
+function aimOf(kind) {
+  if (kind === 'cursor') return `line ${editor.caretLine}`;
+  return kind === 'continue' && editor.breakpoints.size ? 'a breakpoint' : null;
 }
 
 /** Where a step stopped (see debugFrame); null-ish fields mean it ran to the end or failed. */
@@ -564,9 +578,9 @@ function showStop(stop, frame) {
   }
   if (stop.done) {
     const n = stop.steps;
-    const breaks = editor.breakpoints.size && !debugging.stop;
+    const aim = debugging.aim;
     stopDebug();
-    return flashNote(`frame ${frame} ran to its end${breaks ? ' without reaching a breakpoint' : ''} (${n.toLocaleString('en-US')} step${n === 1 ? '' : 's'})`);
+    return flashNote(`frame ${frame} ran to its end${aim ? ` without reaching ${aim}` : ''} (${n.toLocaleString('en-US')} step${n === 1 ? '' : 's'})`);
   }
   debugging.stop = stop;
   if (stop.error) {
@@ -578,7 +592,21 @@ function showStop(stop, frame) {
   }
   for (const id of ['#dbg-continue', '#dbg-over', '#dbg-into', '#dbg-out']) $(id).disabled = !!stop.error;
   $('#dbg-out').disabled ||= stop.stack.length <= 1;
+  $('#dbg-back').disabled = $('#dbg-back-continue').disabled = !(stop.step > 1);
   renderDebugVars();
+  showValues();
+}
+
+/** Hovering a variable in the editor shows its value where the frame is stopped. */
+function showValues() {
+  const stop = debugging?.stop;
+  if (!stop || stop.error) return editor.setDebugValues(null);
+  const values = new Map();
+  const at = new Map();
+  for (const e of [...(debugging.state?.globals ?? []), ...(debugging.state?.arrays ?? [])]) if (e.at !== undefined) at.set(e.name, e.at);
+  for (const e of snapshot ?? []) if (at.has(e.name)) values.set(at.get(e.name), e.value);
+  for (const l of stop.locals) if (l.at !== undefined) values.set(l.at, l.value);
+  editor.setDebugValues(values);
 }
 
 /** The State tab while stepping: where the frame stopped, the calls on the way there and the locals. */
@@ -642,6 +670,7 @@ function closeDebug() {
   if (!debugging) return;
   debugging = null;
   editor.setDebugLine(null);
+  editor.setDebugValues(null);
   $('#debugbar').hidden = true;
   $('#timeline').hidden = !runner.paused;
   renderDebugVars();
@@ -649,23 +678,33 @@ function closeDebug() {
 }
 
 $('#dbg-start').addEventListener('click', () => startDebug('into'));
+$('#dbg-back-continue').addEventListener('click', () => debugStep('back-continue'));
+$('#dbg-back').addEventListener('click', () => debugStep('back'));
 $('#dbg-continue').addEventListener('click', () => debugStep('continue'));
 $('#dbg-over').addEventListener('click', () => debugStep('over'));
 $('#dbg-into').addEventListener('click', () => debugStep('into'));
 $('#dbg-out').addEventListener('click', () => debugStep('out'));
 $('#dbg-stop').addEventListener('click', stopDebug);
 
-// F10 over, F11 into, Shift+F11 out, F8 continue, Esc stops; while paused, they start stepping
+// F10 over, F11 into, Shift+F11 out, F8 continue, Ctrl+F10 to the caret's line, Shift+F10 back,
+// Shift+F8 back to the previous breakpoint, Esc stops. While paused, the ones that go on start stepping.
+let noMenu = false; // Shift+F10 also opens the context menu in some browsers
 document.addEventListener('keydown', (e) => {
-  if (!runner.paused || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
-  const kind = { F8: 'continue', F10: 'over', F11: e.shiftKey ? 'out' : 'into' }[e.key];
-  if (kind && (debugging || kind !== 'out')) {
+  if (!runner.paused || e.metaKey || e.altKey || e.defaultPrevented) return;
+  const keys = e.ctrlKey ? { F10: 'cursor' } : e.shiftKey ? { F8: 'back-continue', F10: 'back', F11: 'out' } : { F8: 'continue', F10: 'over', F11: 'into' };
+  const kind = keys[e.key];
+  if (kind && (debugging || !['out', 'back', 'back-continue'].includes(kind))) {
     e.preventDefault();
+    noMenu = e.key === 'F10' && e.shiftKey;
     debugStep(kind);
-  } else if (e.key === 'Escape' && debugging) {
+  } else if (e.key === 'Escape' && debugging && !e.ctrlKey && !e.shiftKey) {
     e.preventDefault();
     stopDebug();
   }
+});
+document.addEventListener('contextmenu', (e) => {
+  if (noMenu) e.preventDefault();
+  noMenu = false;
 });
 
 // ------------------------------------------------------------- recording

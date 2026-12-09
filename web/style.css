@@ -303,6 +303,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .complete .keyword .cl { color: var(--k); font-weight: 600; }
 .complete .cd { margin-left: auto; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11.5px; }
 .hover-tip.note { color: var(--muted); font-family: var(--sans); }
+.hover-tip .dv { display: block; margin-top: 2px; padding-top: 2px; border-top: 1px solid var(--line); color: var(--cobalt); font-weight: 600; }
 .hover-tip.error { white-space: normal; border-left: 3px solid var(--err); font-family: var(--sans); font-size: 12.5px; }
 .hover-tip.error b { display: block; font-weight: 600; }
 .hover-tip.error span { display: block; color: var(--muted); }
@@ -580,6 +581,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .vars .val input, .vars .val select { font: inherit; width: 100%; box-sizing: border-box; padding: 1px 4px; border: 1px solid var(--cobalt); border-radius: 4px; }
 .vars .ty { color: var(--muted); width: 9.5em; padding-left: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vars .changed { animation: changed 0.8s ease-out; }
+.vars .none { color: var(--muted); font-family: var(--sans); }
 .profile { padding: 6px 12px 12px; font-size: 13px; }
 .prof-note { margin: 4px 0 4px; color: var(--muted); }
 .prof-fns { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; }

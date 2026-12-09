@@ -172,6 +172,46 @@ fn frame(t: float) {
   assert.equal(where({ stack: s.stack }), 'frame:4');
 });
 
+test('looking back finds the last stop before a step, the way stepping back does', async () => {
+  const run = await stepper(SRC);
+  /** Like the host: find the step, then run up to it (the first step if there's none). */
+  const back = (at, depth, lines) => {
+    const found = run({ before: at.step, depth, lines });
+    assert.deepEqual(Object.keys(found), ['back']);
+    return run({ after: Math.max(found.back - 1, 0), depth: Infinity });
+  };
+  const at = (n) => run({ after: n - 1, depth: Infinity });
+  // back over: within sq, the line before; from the loop, the call before it, skipping sq
+  assert.equal(where(back(at(6), 2)), 'frame:12 > sq:5');
+  const s = back(at(7), 1);
+  assert.deepEqual([s.step, where(s)], [4, 'frame:12']);
+  assert.deepEqual(vars(s), { t: '0.5', p: 'P(3, 1.5)', total: '0', i: '0' });
+  // from sq's first line, back to the line that called it
+  assert.equal(where(back(at(5), 2)), 'frame:12');
+  // back to the previous breakpoint, and to the start when there's none
+  assert.deepEqual([back(at(13), -1, new Set([5])).step, vars(back(at(13), -1, new Set([5]))).v], [9, '1']);
+  assert.deepEqual(run({ before: 5, depth: -1, lines: new Set([5]) }), { back: 0 });
+  assert.equal(back(at(1), 1).step, 1);
+});
+
+test('variables say where they are declared, so the editor can show their values', async () => {
+  // the same places the editor's hovers lead to: the names
+  const r = build(SRC);
+  assert.equal(r.state.globals.find((g) => g.name === 'hits').at, SRC.indexOf('hits'));
+  assert.equal(r.state.globals.find((g) => g.name === 'name').at, SRC.indexOf('name = "kiln"'));
+  const run = await stepper(SRC);
+  const s = run({ after: 0, depth: -1, lines: new Set([16]) });
+  const at = Object.fromEntries(s.locals.map((l) => [l.name, l.at]));
+  assert.deepEqual(at, {
+    t: SRC.indexOf('t: float'),
+    p: SRC.indexOf('p = P'),
+    total: SRC.indexOf('total = 0'),
+    msg: SRC.indexOf('msg ='),
+  });
+  const hovers = compile(SRC, { hovers: true }).hovers;
+  for (const l of s.locals) assert.ok(hovers.some((h) => h.def?.start === l.at), l.name);
+});
+
 // ------------------------------------------------------------- through the host
 
 const programOf = (r) => ({ binary: r.binary, traps: r.traps, positions: r.positions, state: r.state, width: r.width, height: r.height, debug: r.debug });
@@ -250,6 +290,11 @@ fn frame(t: float) {
   const r = await send({ type: 'debug', goal: goal('into', null), program: debug });
   assert.deepEqual([r.frame, r.stop.line], [1, 3]);
   assert.equal(r.state.find((g) => g.name === 'x').value, '0', 'globals as they are before the line');
+  // stepping back: the host finds the step and runs up to it
+  const second = await send({ type: 'debug', goal: goal('into', r.stop) });
+  assert.equal(second.stop.line, 4);
+  const again = await send({ type: 'debug', goal: { before: second.stop.step, depth: 1 } });
+  assert.deepEqual([again.stop.step, again.stop.line], [1, 3]);
   const end = await send({ type: 'debug', goal: goal('continue', r.stop) });
   assert.equal(end.stop.done, true);
   assert.deepEqual(end.lines ?? [], [], 'running the frame again prints nothing');

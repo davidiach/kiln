@@ -226,12 +226,15 @@ again print nothing and make no sound.
 State tab lists that function's locals, the calls that led there (click one to see its line) and the globals as they
 are at that point, while the screen shows what the frame has drawn so far. **F10** steps over a call to the next line,
 **F11** steps into it, **Shift+F11** finishes the function and stops back in its caller, and **F8** goes on to the
-next breakpoint, or to the end of the frame. Click the gutter, or press **F9** on a line, to set a breakpoint there.
-Values that changed since the last stop flash. **Esc** stops stepping and the whole frame is shown again.
+next breakpoint, or to the end of the frame. Click the gutter, or press **F9** on a line, to set a breakpoint there,
+or press **Ctrl+F10** to run to the line the caret is on. Values that changed since the last stop flash, and resting
+the mouse on a variable in the code shows its value there. **Esc** stops stepping and the whole frame is shown again.
 
-Stepping never changes the program: each step runs the frame again from where it started, up to the next stop. So you
-can step through the same frame as often as you like, go a frame forward and step through that one, or edit the code
-and step through the frame as the new version draws it.
+Stepping never changes the program: each step runs the frame again from where it started, up to the next stop. So
+going back is as easy as going on: **Shift+F10** steps back to the line before (skipping over calls, like F10 the
+other way), and **Shift+F8** goes back to the previous breakpoint. You can step through the same frame as often as
+you like, go a frame forward and step through that one, or edit the code and step through the frame as the new
+version draws it.
 
 Every program can be rewound and stepped through, without changes to the program: see [How it works](#how-it-works).
 
@@ -1209,7 +1212,10 @@ A few details I enjoyed:
   `debugFrame()` in [`src/runtime.js`](src/runtime.js) can read them back. To step, the worker loads the save of the
   frame before into a debug build of the same program (after checking that both keep their state in the same places)
   and runs the frame again up to a goal: step into stops at the next statement, step over at the next one no deeper
-  in the call stack, step out at the next one less deep, continue only at a breakpoint. A debug build inlines nothing
+  in the call stack, step out at the next one less deep, continue only at a breakpoint. Stepping back runs the frame
+  up to the current step to find the last one that would have stopped going forwards, then again up to that one. Each
+  variable also says where it's declared, which is where the editor's hovers lead, so a hover can show the value of
+  that variable and not of another one with the same name. A debug build inlines nothing
   and keeps each variable's wasm local until its scope ends, so every function can be stopped in and every variable
   read; the build that runs normally is the same as before, byte for byte. A frame of `raymarch.kiln` is ten
   million steps and runs again in about a quarter of a second.
@@ -1319,7 +1325,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 407 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 409 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```

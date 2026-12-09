@@ -535,7 +535,8 @@ class Generator {
         return leaf.export;
       });
       const slots = ls.map((t, i) => (isVector(t) ? vectors.push(g.index + i) - 1 : null));
-      return { name: g.name, origin: g.origin, type: describeType(g.type, memo), exports: names, v128: slots };
+      // at: where it's declared in your code, so the editor can tell it from a local of the same name
+      return { name: g.name, origin: g.origin, type: describeType(g.type, memo), exports: names, v128: slots, at: g.origin === 'user' ? g.decl?.span?.start : undefined };
     });
     if (vectors.length) {
       const global = (i) => ({ index: i, name: allGlobals[i].name });
@@ -574,6 +575,7 @@ class Generator {
       .map((a) => ({
         name: a.name,
         origin: a.origin,
+        at: a.origin === 'user' ? a.decl?.span?.start : undefined,
         type: describeType(a.elem, memo),
         addr: a.addr,
         length: a.size,
@@ -830,7 +832,7 @@ class FnGen {
         at += size;
         return at - size;
       });
-      locals.push({ name: sym.name, type: describeType(sym.type, g.debugMemo), offs });
+      locals.push({ name: sym.name, type: describeType(sym.type, g.debugMemo), offs, at: sym.declSpan?.start });
     }
     const id = g.debugSteps.push({ line: span.line, col: span.col, fn: this.debugFn, loop, locals, bytes: at }) - 1;
     this.comment(`debug: stop before line ${span.line}?`);

@@ -32,6 +32,7 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
   // and the line the program is stopped before.
   let breakpoints = new Set();
   let debugLine = null;
+  let debugValues = null; // while stopped: where each variable is declared -> its value there
   const debugBar = root.querySelector('.debug-line');
   let lastValue = '';
 
@@ -199,6 +200,13 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
     return null;
   }
 
+  /** While stopped, a variable's tip also says its value there. */
+  function valueTip(h) {
+    const v = h.def && debugValues?.get(h.def.start);
+    if (v === undefined) return undefined;
+    return `${escapeHtml(h.text)}<span class="dv">= ${escapeHtml(v)}</span>`;
+  }
+
   function hideTip() {
     clearTimeout(hoverTimer);
     if (renaming) return; // the tip is the rename box's caption
@@ -238,7 +246,7 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
       const bad = errorAt(p);
       if (bad) return showError(bad);
       const h = hoverAt(p);
-      if (h) showTip(h);
+      if (h) showTip(h, valueTip(h));
     }, 300);
   });
   for (const ev of ['mouseleave', 'mousedown', 'keydown', 'blur']) ta.addEventListener(ev, hideTip);
@@ -760,6 +768,14 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
     /** The lines with breakpoints. */
     get breakpoints() {
       return new Set(breakpoints);
+    },
+    /** The line the caret is on. */
+    get caretLine() {
+      return ta.value.slice(0, ta.selectionStart).split('\n').length;
+    },
+    /** While stopped: Map from where each variable is declared to its value, for the hover tips (null: none). */
+    setDebugValues(values) {
+      debugValues = values;
     },
     /** Show the program stopped before `line` (scrolled into view), or nothing with null; `error` when that line failed. */
     setDebugLine(line, error = false) {

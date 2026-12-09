@@ -232,13 +232,18 @@ export function createHost(post) {
     }
     const e = h.log[n - h.first - 1];
     const live = { input: { ...input }, random: random.state() };
-    replaying = true;
-    try {
+    const run = (goal) => {
       loadState(dbg.inst, dbg.start);
       random.setState(dbg.random);
       setInput(e.input);
       for (const p of e.pokes) pokeState(dbg.inst, p.name, p.value);
-      return debugFrame(dbg.inst, e.t, msg.goal);
+      return debugFrame(dbg.inst, e.t, goal);
+    };
+    replaying = true;
+    try {
+      const stop = run(msg.goal);
+      // stepping back: find the step, then run up to it (or to the first, if there's none before)
+      return stop.back === undefined ? stop : run({ after: Math.max(stop.back - 1, 0), depth: Infinity });
     } finally {
       replaying = false;
       Object.assign(input, live.input);
