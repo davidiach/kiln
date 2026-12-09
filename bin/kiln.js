@@ -6,6 +6,7 @@ import { basename } from 'node:path';
 import { compile, formatError, withSourceMapURL, PRELUDE } from '../src/compiler.js';
 import { instantiate, takeProfile, profileLines } from '../src/runtime.js';
 import { encodePNG } from '../src/png.js';
+import { GifEncoder } from '../src/gif.js';
 import { renderSounds, encodeWav } from '../src/synth.js';
 
 const USAGE = `kiln: a tiny language that compiles to WebAssembly
@@ -17,6 +18,8 @@ usage:
   kiln wat <file.kiln>                   print the generated WebAssembly text
   kiln render <file.kiln> [-t secs] [-o out.png] [--scale N]
                                          run headless and save the screen as PNG
+  kiln gif <file.kiln> [-t secs] [--from secs] [-o out.gif] [--scale N] [--fps N]
+                                         run headless and record the screen as an animated GIF
   kiln audio <file.kiln> [-t secs] [-o out.wav]
                                          run headless and record the sound as WAV
   kiln profile <file.kiln> [--frames N] [--top N]
@@ -90,6 +93,37 @@ async function main(argv) {
         for (let i = 0; i <= frames; i++) inst.frame(i / 60);
         writeFileSync(out, encodePNG(inst.pixels(), inst.width, inst.height, scale));
         console.log(`wrote ${out} (t = ${secs}s)`);
+        break;
+      }
+      case 'gif': {
+        const secs = Number(arg(rest, '-t', 3));
+        const from = Number(arg(rest, '--from', 0));
+        const scale = Number(arg(rest, '--scale', 2));
+        const fps = Number(arg(rest, '--fps', 30));
+        const out = arg(rest, '-o', `${stem}.gif`);
+        if (!(secs > 0) || !(from >= 0) || !Number.isInteger(scale) || scale < 1 || scale > 8 || !(fps >= 1 && fps <= 50)) {
+          console.error('kiln gif: -t must be above 0, --from at least 0, --scale a whole number from 1 to 8, --fps from 1 to 50');
+          process.exit(2);
+        }
+        const inst = await instantiate(result, { print: () => {}, random: seeded(1234), sound: () => {} });
+        inst.main();
+        const enc = new GifEncoder(inst.width, inst.height, { scale, fps });
+        const px = new Uint8ClampedArray(inst.width * inst.height * 4);
+        if (!inst.hasFrame) {
+          enc.addFrame(inst.pixels(px), 0); // a still picture
+        } else {
+          // frames run at 60 a second from the start; the GIF keeps the ones from `from` on
+          const first = Math.round(from * 60);
+          const last = Math.round((from + secs) * 60);
+          for (let i = 0; i < last; i++) {
+            inst.frame(i / 60);
+            if (i >= first) enc.addFrame(inst.pixels(px), (i - first) / 60);
+          }
+        }
+        const gif = enc.finish(inst.hasFrame ? secs : undefined);
+        writeFileSync(out, gif);
+        const size = gif.length < 1 << 20 ? `${(gif.length / 1024).toFixed(0)} KB` : `${(gif.length / (1 << 20)).toFixed(1)} MB`;
+        console.log(`wrote ${out} (${enc.length} frame${enc.length === 1 ? '' : 's'}, ${inst.width * scale}×${inst.height * scale}, ${size})`);
         break;
       }
       case 'profile': {

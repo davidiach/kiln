@@ -333,7 +333,8 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .swapnote { color: var(--cobalt); opacity: 0; transition: opacity 0.6s; cursor: help; }
 .swapnote:empty { display: none; }
 .swapnote.show { opacity: 1; transition: none; }
-.sound-btn {
+.sound-btn,
+.rec-btn {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
@@ -353,6 +354,13 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .sound-btn svg .wave { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 .sound-btn[data-state='on'] { color: var(--ink); }
 .sound-btn[data-wanted='true'] { color: var(--ember); border-color: var(--ember); font-weight: 600; }
+.rec-btn + .sound-btn { margin-left: 0; }
+.rec-btn { font-variant-numeric: tabular-nums; }
+.rec-btn svg { width: 16px; height: 16px; fill: currentColor; }
+.rec-btn[data-on='true'] { color: var(--err); border-color: var(--err); font-weight: 600; }
+.rec-btn[data-on='true'] svg { animation: rec-blink 1s steps(2, jump-none) infinite; }
+@keyframes rec-blink { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .rec-btn[data-on='true'] svg { animation: none; } }
 
 .tabs { display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
 .tabs button {
@@ -375,6 +383,8 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .console .sys { color: var(--muted); }
 .console .bad { color: var(--err); }
 .console .bad button { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
+.console .rec a { color: var(--cobalt); }
+.console .rec-preview { display: block; width: 320px; max-width: 100%; margin: 6px 0 4px; border-radius: 4px; image-rendering: pixelated; }
 .console:empty::before { content: 'Output from print() appears here.'; color: var(--muted); font-family: var(--sans); }
 
 .state { padding: 6px 12px 12px; font-size: 13px; }

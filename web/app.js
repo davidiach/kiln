@@ -8,6 +8,7 @@ import { AudioEngine } from './audio.js';
 import { highlightWat, escapeHtml } from './highlight.js';
 import { createTour } from './tour.js';
 import { makeScreen } from './lessons.js';
+import { Recorder, MAX_SECONDS } from './recorder.js';
 
 const $ = (s) => document.querySelector(s);
 const EXAMPLES = window.KILN_EXAMPLES ?? [];
@@ -374,7 +375,55 @@ $('#sound').addEventListener('click', () => {
   store.set('kiln.muted', audio.muted ? '1' : '0');
 });
 showSound();
-window.__kiln = { audio, runner };
+
+// ------------------------------------------------------------- recording
+
+const REC_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/></svg>';
+const recorder = new Recorder(runner, { onTick: showRecording, onDone: saveRecording });
+$('#record').addEventListener('click', () => (recorder.recording ? recorder.stop() : recorder.start()));
+
+function showRecording(seconds) {
+  const b = $('#record');
+  const s = Math.floor(seconds);
+  b.innerHTML = `${REC_ICON}${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  b.dataset.on = 'true';
+  b.setAttribute('aria-pressed', 'true');
+  b.title = 'Stop recording and save the GIF';
+}
+
+function showRecordIdle() {
+  const b = $('#record');
+  b.innerHTML = `${REC_ICON}GIF`;
+  b.dataset.on = 'false';
+  b.setAttribute('aria-pressed', 'false');
+  b.title = `Record the screen as an animated GIF (up to ${MAX_SECONDS} s)`;
+}
+
+/** Download the GIF, and show it in the console with a link, in case the download was blocked. */
+function saveRecording({ gif, seconds, frames, limit }) {
+  showRecordIdle();
+  const name = ($('#filename').textContent || 'program.kiln').replace(/\.kiln$/, '') + '.gif';
+  const url = URL.createObjectURL(new Blob([gif], { type: 'image/gif' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.textContent = 'save';
+  const stopped = limit === 'time' ? ` (stopped at ${MAX_SECONDS} s)` : limit === 'size' ? ' (stopped at the size limit)' : '';
+  const div = line(`Recorded ${name}: ${seconds.toFixed(1)} s, ${frames} frame${frames === 1 ? '' : 's'}, ${formatBytes(gif.length)}${stopped} · `, 'sys rec');
+  div.append(link);
+  const img = new Image();
+  img.src = url;
+  img.alt = `Recording of ${name}`;
+  img.className = 'rec-preview';
+  div.append(img);
+  $('#tab-console').append(div);
+  selectTab('console');
+  $('#tab-console').scrollTop = $('#tab-console').scrollHeight;
+  link.cloneNode(true).click();
+}
+showRecordIdle();
+
+window.__kiln = { audio, runner, recorder };
 
 // ------------------------------------------------------------- tabs
 
@@ -608,7 +657,7 @@ function renderBytes(r) {
 }
 
 function formatBytes(n) {
-  return n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} KB`;
+  return n < 1024 ? `${n} bytes` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1 << 20)).toFixed(1)} MB`;
 }
 
 // ------------------------------------------------------------- sharing

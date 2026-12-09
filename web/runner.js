@@ -31,6 +31,8 @@ export class Runner {
     // { profile: true }, collected every half second while `wantProfile` is on.
     this.onProfile = onProfile;
     this.wantProfile = false;
+    // Called with the RGBA pixels of every frame shown, while set (the GIF recorder).
+    this.onPixels = null;
     this.lastProfile = 0;
     // `clicked` and `tapped` latch presses until a frame has seen them, so a
     // click or key tap shorter than one frame still reaches the program.
@@ -177,6 +179,7 @@ export class Runner {
     if (msg.pixels) {
       this.image.data.set(msg.pixels);
       this.ctx.putImageData(this.image, 0, 0);
+      this.onPixels?.(this.image.data);
     }
     if (msg.type === 'ready') {
       this.ready = true;

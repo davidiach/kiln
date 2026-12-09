@@ -24,7 +24,7 @@ code on the left and watch it run at native speed on a 320×240 screen on the ri
 </tr>
 <tr>
 <td><img src="docs/img/particles.png" width="320" alt="Particle fountain"><br><sub><b>particles</b>: 4,000 particles with additive light</sub></td>
-<td><img src="docs/img/sand.png" width="320" alt="Falling sand"><br><sub><b>sand</b>: falling sand, water, plants and fire; every cell is an enum</sub></td>
+<td><img src="docs/img/sand.gif" width="320" alt="Falling sand"><br><sub><b>sand</b>: falling sand, water, plants and fire; every cell is an enum</sub></td>
 </tr>
 <tr>
 <td><img src="docs/img/life.png" width="320" alt="Game of Life"><br><sub><b>life</b>: Conway's Life with glowing trails; draw with the mouse</sub></td>
@@ -32,15 +32,16 @@ code on the left and watch it run at native speed on a 320×240 screen on the ri
 </tr>
 <tr>
 <td><img src="docs/img/dodge.png" width="320" alt="Stardust"><br><sub><b>dodge</b>: a small arcade game with sound effects</sub></td>
-<td><img src="docs/img/sequencer.png" width="320" alt="Step sequencer"><br><sub><b>sequencer</b>: click to compose; a 16-step drum and melody loop</sub></td>
+<td><img src="docs/img/sequencer.gif" width="320" alt="Step sequencer"><br><sub><b>sequencer</b>: click to compose; a 16-step drum and melody loop</sub></td>
 </tr>
 <tr>
-<td><img src="docs/img/sort.png" width="320" alt="Quicksort"><br><sub><b>sort</b>: quicksort one comparison at a time, on a stack of slices</sub></td>
-<td><img src="docs/img/easing.png" width="320" alt="Easing curves"><br><sub><b>easing</b>: nine easing curves, kept in an array of functions</sub></td>
+<td><img src="docs/img/sort.gif" width="320" alt="Quicksort"><br><sub><b>sort</b>: quicksort one comparison at a time, on a stack of slices</sub></td>
+<td><img src="docs/img/easing.gif" width="320" alt="Easing curves"><br><sub><b>easing</b>: nine easing curves, kept in an array of functions</sub></td>
 </tr>
 </table>
 
-Every image above was rendered headlessly by the Kiln CLI (`kiln render`), from the programs in [`examples/`](examples).
+Every image above was rendered headlessly by the Kiln CLI, from the programs in [`examples/`](examples): the stills
+with `kiln render` and the animations with `kiln gif`.
 
 ## Try it
 
@@ -77,6 +78,7 @@ node bin/kiln.js wat examples/plasma.kiln         # print the generated WebAssem
 node bin/kiln.js build examples/fire.kiln         # write fire.wasm and its source map, fire.wasm.map
 node bin/kiln.js render examples/raymarch.kiln -t 3 -o shot.png   # headless screenshot
 node bin/kiln.js audio examples/sequencer.kiln -t 8 -o loop.wav    # headless audio recording
+node bin/kiln.js gif examples/sort.kiln -t 6 -o sort.gif           # headless animated GIF
 node bin/kiln.js profile examples/sand.kiln      # the hottest lines over 60 frames
 ```
 
@@ -171,6 +173,18 @@ much each statement does, so they're only compiled in while the tab is open. `ta
 `profileLines(...)` in [`src/runtime.js`](src/runtime.js) read them.
 
 The same report is on the command line: `kiln profile examples/sand.kiln` runs 60 frames and prints the hottest lines.
+
+### Record a GIF
+
+Press **GIF** under the screen to start recording, and press it again to stop. The playground saves `sand.gif` (named
+after the program) and shows it in the console with a link, in case the browser blocked the download. It records what
+the screen shows, live edits and restarts included, at 30 frames a second and twice the size, with square pixels, for
+up to 30 seconds. `kiln gif examples/sand.kiln -t 4 --from 1` does the same headlessly, from 1 to 5 seconds in;
+`--scale` and `--fps` change the size and frame rate.
+
+The encoder in [`src/gif.js`](src/gif.js) is about 400 lines with no dependencies. Programs that draw with a few
+colors come out exactly and small: four seconds of falling sand at 320×240 take 221 KB. See
+[How it works](#how-it-works) for what it does with the rest.
 
 ## A taste
 
@@ -777,6 +791,7 @@ source ──lex──▶ tokens ──parse──▶ AST ──check──▶ t
 | [`src/prelude.js`](src/prelude.js) | The standard library, in Kiln |
 | [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version |
 | [`src/sound.js`](src/sound.js), [`src/synth.js`](src/synth.js) | The sound spec, and an offline synth with a WAV encoder |
+| [`src/png.js`](src/png.js), [`src/gif.js`](src/gif.js) | PNG screenshots, and animated GIFs for the CLI and the playground's GIF button |
 | [`web/`](web) | The playground: editor, worker runner with a watchdog, live edits, audio, inspector tabs (console, state, profile, WebAssembly, bytes), the guided tour |
 | [`scripts/build.js`](scripts/build.js) | A 40-line bundler, then inlines everything into one HTML file |
 
@@ -811,6 +826,14 @@ A few details I enjoyed:
   gain most; pixel-bound ones like `landscape` barely move). `compile(src, { elideChecks: false })` keeps every check;
   the tests run each example both ways and compare pixels and output, and do the same for 120 random programs full of
   masked, guarded and out-of-range indices.
+- **GIFs store only what changed.** Each frame is cropped to the rectangle that changed since the last one, and
+  unchanged pixels inside it are transparent (index 0 of every color table), so the viewer keeps what was there. A frame
+  that changed nothing makes the one before it last longer. New colors go into the global color table while it has
+  room; a frame whose new colors don't fit gets its own table, reduced to 255 colors by median cut if it has more:
+  the box with the largest squared error is split where that error drops most, and each color maps to its nearest
+  entry. Full-screen gradients like `plasma` come out within 1 level per channel on average, but cost about 1 MB a
+  second at 320×240. The tests decode every GIF with a separate decoder, and Chromium's own decoder agrees with it frame for
+  frame.
 - **Traps know where they came from.** Bounds and division checks call an imported `__trap(site, value)`; the site
   indexes a table the compiler emits, so the runtime can say *which* array, *what* index and *which line*.
 - **Source maps.** Codegen records the Kiln statement behind every instruction. Inlined code keeps the line of the
@@ -855,7 +878,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 271 tests: language semantics, structs, enums and match, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 279 tests: language semantics, structs, enums and match, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, GIF recording, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
