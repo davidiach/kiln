@@ -24,7 +24,11 @@ code on the left and watch it run at native speed on a 320×240 screen on the ri
 </tr>
 <tr>
 <td><img src="docs/img/particles.png" width="320" alt="Particle fountain"><br><sub><b>particles</b>: 4,000 particles with additive light</sub></td>
+<td><img src="docs/img/sand.png" width="320" alt="Falling sand"><br><sub><b>sand</b>: falling sand, water, plants and fire; every cell is an enum</sub></td>
+</tr>
+<tr>
 <td><img src="docs/img/life.png" width="320" alt="Game of Life"><br><sub><b>life</b>: Conway's Life with glowing trails; draw with the mouse</sub></td>
+<td><img src="docs/img/synth.png" width="320" alt="Synthesizer"><br><sub><b>synth</b>: a playable synthesizer, computed sample by sample</sub></td>
 </tr>
 <tr>
 <td><img src="docs/img/dodge.png" width="320" alt="Stardust"><br><sub><b>dodge</b>: a small arcade game with sound effects</sub></td>
@@ -32,7 +36,7 @@ code on the left and watch it run at native speed on a 320×240 screen on the ri
 </tr>
 <tr>
 <td><img src="docs/img/hello.png" width="320" alt="Hello, Kiln"><br><sub><b>hello</b>: a guided first program</sub></td>
-<td><img src="docs/img/synth.png" width="320" alt="Synthesizer"><br><sub><b>synth</b>: a playable synthesizer, computed sample by sample</sub></td>
+<td></td>
 </tr>
 </table>
 
@@ -49,8 +53,8 @@ offline, from `file://`. There's nothing to install: the project has zero depend
 
 ### The guided tour
 
-New to Kiln? Press **Tour** in the playground (or open `#tour`). Eleven short lessons cover printing, types,
-drawing, loops, animation, input, functions, arrays, structs, sound, and finally the WebAssembly your code turns into.
+New to Kiln? Press **Tour** in the playground (or open `#tour`). Twelve short lessons cover printing, types,
+drawing, loops, animation, input, functions, arrays, structs, enums, sound, and finally the WebAssembly your code turns into.
 Each lesson explains one idea, gives you a starter program and sets one small task.
 
 ![A lesson in the guided tour, checked off after drawing a house](docs/img/tour.jpg)
@@ -115,11 +119,13 @@ fn main() {
 }
 ```
 
-- **Types:** `int` (i32), `float` (f64), `bool`, `str`, structs, and fixed-size global arrays of any of those except `str`.
+- **Types:** `int` (i32), `float` (f64), `bool`, `str`, structs, enums, SIMD vectors, and fixed-size global arrays of any of
+  those except `str`.
 - **No silent conversions.** `int + float` is an error that suggests `as float`. One concession for
   comfort: integer *literals* (and untyped integer constants) adapt to float context, so `x * 2` works when `x` is a float.
 - **`let` is immutable, `var` is mutable.** Assigning to a `let` is a compile error with a fix-it hint.
-- **Control flow:** `if`/`else if`/`else`, `while`, `for i in a..b` and `a..=b`, `break`, `continue`, `return`, and `cond ? a : b`.
+- **Control flow:** `if`/`else if`/`else`, `while`, `for i in a..b` and `a..=b`, `break`, `continue`, `return`, `match`,
+  and `cond ? a : b`.
 - **Operators:** the usual arithmetic, comparison and logical operators (short-circuiting), plus `& | ^ ~ << >> >>>` and
   compound assignment. Bitwise operators bind tighter than comparisons, so `x & 1 == 1` means what it looks like.
 - **Built-ins** compile to single wasm instructions where possible (`sqrt`, `floor`, `min`, `abs`, `select`, ...);
@@ -297,6 +303,103 @@ Written this way with plain `float`s, the Mandelbrot example rendered exactly th
 scalar loop it replaced, within about 8% of its speed. (It now uses SIMD; see below.) Inlining also makes the ray
 marcher 19% faster. `compile(src, { inline: false })`
 turns it off; the tests check that every example prints, draws and plays exactly the same either way.
+
+### Enums and match
+
+```rust
+enum Shape {
+  Circle(center: Vec2, radius: float),
+  Rect(min: Vec2, max: Vec2),
+  Empty,
+}
+enum Dir { Up, Down, Left, Right }
+
+fn area(s: Shape) -> float {
+  return match s {
+    Circle(_, r) => PI * r * r,             // bind the fields you need, skip the rest with _
+    Rect(a, b) => (b.x - a.x) * (b.y - a.y),
+    Empty => 0.0,
+  };
+}
+
+match key {
+  0 => reset();
+  1..=9 => pick(key);                       // ranges: 1..=9 includes 9, 0..10 doesn't include 10
+  KEY_UP | KEY_DOWN => { scroll(key); }     // alternatives and constants
+  n if n < 0 => return;                     // a name binds the whole value; `if` adds a guard
+  _ => {}                                   // anything else
+}
+```
+
+- A variant is made like `Shape.Circle(Vec2(0.0, 0.0), 2.0)` or `Dir.Up`, and **prints the same way**. `==` and `!=`
+  compare the variant and its fields. An enum whose variants carry no fields converts to its index with `as int`.
+- `match` works on **enums, ints and bools**, as a statement (each arm runs a block or one statement) or as an
+  expression (each arm gives a value, and an int arm next to a float arm becomes a float).
+- Patterns: a variant with names for its fields (`Circle(c, r)`, `Circle(c, ..)`, or a bare `Circle` for any circle),
+  numbers, ranges, constants, `true`/`false`, `_`, alternatives with `|`, and a guard after `if`.
+- **The checker makes sure every value is handled** and that no arm comes too late to ever run, and says what's missing:
+
+  ```
+  error: this match doesn't handle Shape.Rect and Shape.Empty
+    = help: add Rect(..) => ..., Empty => ..., or _ => ... for everything else
+  ```
+
+  Arms with a guard don't count towards handling a value, since the guard may be false. A function whose last
+  statement is a match that returns in every arm returns on every path.
+- Enums can have methods (`var self` too, for state machines) and operators. They can be locals, parameters, return
+  values, struct fields, globals, constants and array elements. A zeroed enum holds its first variant with zero fields.
+  An enum can't contain itself, because there is no heap.
+
+An enum is flattened like a struct: a **tag** says which variant it is, followed by **slots** the variants share.
+Each variant puts its fields' leaves into slots of their types, so `Shape` needs four floats, not seven. Its
+`Circle.center.x` and `Rect.min.x` are the same slot, and so are `radius` and `max.x`. A slot a variant doesn't use
+holds zero, which is what lets `==` compare two shapes slot by slot, and makes `s == Shape.Empty` one `i32.eq` on the tag.
+
+A match without guards compiles to **one `br_table`** that jumps straight to the arm. A field you bind is just the slot
+it lives in, so binding costs nothing:
+
+```wasm
+(func $area (export "area") (param $s.tag i32) (param $s.center.x/min.x f64) (param $s.center.y/min.y f64)
+                            (param $s.radius/max.x f64) (param $s.max.y f64) (result f64)
+  block (result f64)
+    block
+      block
+        block
+          local.get $s.tag
+          br_table 0 1 2 2  ;; Circle Rect Empty
+        end
+        ;; 10: Circle(_, r) => PI * r * r,
+        f64.const 3.141592653589793
+        local.get $s.radius/max.x
+        f64.mul
+        local.get $s.radius/max.x
+        f64.mul
+        br 2
+      end
+      ;; 11: Rect(a, b) => (b.x - a.x) * (b.y - a.y),
+      local.get $s.radius/max.x
+      local.get $s.center.x/min.x
+      f64.sub
+      local.get $s.max.y
+      local.get $s.center.y/min.y
+      f64.sub
+      f64.mul
+      br 1
+    end
+    ;; 12: Empty => 0.0,
+    f64.const 0
+  end
+  return
+)
+```
+
+A match on ints uses a table too when its values span at most 256 (the values outside it go to the arm for everything
+else). Sparse
+values and guards compile to tests, one arm after another, and a range test is a single unsigned comparison. The value
+being matched is evaluated once. A local variable is read in place, unless an arm assigns to it; then the leaves the
+arms read are copied first, so bindings keep the values they matched. The [sand](examples/sand.kiln) example is a
+falling-sand world of 17,600 cells, each an `enum Cell { Air, Wall, Sand, Water, Plant, Fire(life: int), Smoke(life: int) }`,
+and its whole physics is a match on the cell.
 
 ### SIMD vectors
 
@@ -550,7 +653,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 165 tests: language semantics, structs, methods, operators, inlining, SIMD, locals, source maps, sound, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 188 tests: language semantics, structs, enums and match, methods, operators, inlining, SIMD, locals, source maps, sound, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -562,7 +665,8 @@ from the default branch (enable it under *Settings → Pages → Source: GitHub 
 
 Kiln is deliberately small. There are no closures, generics, interfaces, heap allocation, string concatenation or
 modules; arrays are global and can't be passed around. The inliner only handles single-expression bodies, and SIMD has
-no 64-bit integer lanes, so `f64x2` has no bit-casts. Locals are reused at statement granularity, not per
+no 64-bit integer lanes, so `f64x2` has no bit-casts. Enums can't be generic (there's no `Option<T>`), and a pattern
+can't look inside a field (`Circle(_, 0.0)`); use a guard instead. Locals are reused at statement granularity, not per
 instruction, and source maps are per statement too, not per expression.
 
 ## License

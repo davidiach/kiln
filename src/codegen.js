@@ -12,8 +12,8 @@
 
 import { ByteWriter, OPS, SECTION, I32, F64, VOID_BLOCK, valType, valTypeName, f64Text } from './wasm.js';
 import { IMPORTS } from './builtins.js';
-import { isStruct, leafTypes, numericKind, sizeOf, alignOf, isVector, isMask, laneType, laneCount, shapeOf } from './types.js';
-import { printImport, laneValue } from './checker.js';
+import { isStruct, isEnum, isAggregate, leafTypes, numericKind, sizeOf, alignOf, isVector, isMask, laneType, laneCount, shapeOf } from './types.js';
+import { printImport, laneValue, returns } from './checker.js';
 
 const textEncoder = new TextEncoder();
 
@@ -23,9 +23,10 @@ const textEncoder = new TextEncoder();
  */
 function mayMutate(e) {
   if (!e || typeof e !== 'object') return false;
+  if (Array.isArray(e)) return e.some(mayMutate);
   if (e.mayMutate !== undefined) return e.mayMutate;
   let m = e.kind === 'MethodCall' && e.method?.selfMode === 'var';
-  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver']) m ||= mayMutate(e[k]);
+  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'scrutinee', 'arms', 'guard', 'body']) m ||= mayMutate(e[k]);
   if (e.args) for (const a of e.args) m ||= mayMutate(a);
   e.mayMutate = m;
   return m;
@@ -47,7 +48,10 @@ function vlq(n) {
   return out;
 }
 
-const CHILDREN = ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'init', 'value', 'start', 'end', 'body', 'args'];
+const CHILDREN = [
+  'left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'init', 'value', 'start', 'end', 'body', 'args',
+  'scrutinee', 'arms', 'guard',
+];
 
 /** The local variables a statement or expression mentions (reads or writes), anywhere inside it. */
 function localsIn(node, out = new Set()) {
@@ -60,6 +64,26 @@ function localsIn(node, out = new Set()) {
   for (const k of CHILDREN) localsIn(node[k], out);
   return out;
 }
+
+/** The variable an assignment target (v, v.x, a[i].y) changes. */
+function rootSym(t) {
+  while (t.kind === 'Field' || t.kind === 'Index') t = t.target;
+  return t.kind === 'Ident' ? t.sym : null;
+}
+
+/** Does anything inside `node` assign to the variable `sym`, or call a `var self` method on it? */
+function assignsTo(node, sym) {
+  if (!node || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some((n) => assignsTo(n, sym));
+  if (node.kind === 'Assign' && rootSym(node.target) === sym) return true;
+  if (node.kind === 'MethodCall' && node.method?.selfMode === 'var' && rootSym(node.receiver) === sym) return true;
+  return CHILDREN.some((k) => assignsTo(node[k], sym));
+}
+
+/** A match on ints whose values span more than this many uses tests instead of a jump table. */
+const MAX_TABLE = 256;
+const INT_MIN = -2147483648;
+const INT_MAX = 2147483647;
 
 /** What kind of wasm local holds a leaf: 'float' (f64), 'v128' or 'int' (i32). */
 const localKind = (t) => (t === 'float' ? 'float' : isVector(t) || t === 'v128' ? 'v128' : 'int');
@@ -101,8 +125,9 @@ const INLINE_BUDGET = 1000;
 /** Size of an expression tree, for the inliner's budget. */
 function exprSize(e) {
   if (!e || typeof e !== 'object') return 0;
+  if (Array.isArray(e)) return e.reduce((n, x) => n + exprSize(x), 0);
   let n = 1;
-  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver']) n += exprSize(e[k]);
+  for (const k of ['left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'scrutinee', 'arms', 'guard', 'body']) n += exprSize(e[k]);
   if (e.args) for (const a of e.args) n += exprSize(a);
   return n;
 }
@@ -216,10 +241,10 @@ class Generator {
       const ls = leafTypes(g.type);
       ls.forEach((t, i) => {
         allGlobals.push({
-          name: isStruct(g.type) ? `${g.name}.${g.type.leafPaths[i]}` : g.name,
+          name: isAggregate(g.type) ? `${g.name}.${g.type.leafPaths[i]}` : g.name,
           type: t,
           mutable: true,
-          value: this.leafValue(t, isStruct(g.type) ? g.value[i] : g.value),
+          value: this.leafValue(t, isAggregate(g.type) ? g.value[i] : g.value),
         });
       });
     }
@@ -413,9 +438,9 @@ class Generator {
     const bytes = new Uint8Array(a.init.length * size);
     const view = new DataView(bytes.buffer);
     const types = leafTypes(a.elem);
-    const offsets = isStruct(a.elem) ? a.elem.leafOffsets : [0];
+    const offsets = isAggregate(a.elem) ? a.elem.leafOffsets : [0];
     a.init.forEach((v, i) => {
-      const vals = isStruct(a.elem) ? v : [v];
+      const vals = isAggregate(a.elem) ? v : [v];
       types.forEach((t, j) => {
         const off = i * size + offsets[j];
         const x = this.leafValue(t, vals[j]);
@@ -616,6 +641,16 @@ class FnGen {
           text += ` ${args[0]}`;
           if (args[1]) text += `  ;; ${args[1]}`;
           break;
+        case 'labels': {
+          // br_table: one target per value, then the default
+          const [targets, otherwise, note] = args;
+          this.code.u32(targets.length);
+          for (const d of targets) this.code.u32(d);
+          this.code.u32(otherwise);
+          text += ` ${[...targets, otherwise].join(' ')}`;
+          if (note) text += `  ;; ${note}`;
+          break;
+        }
         case 'func':
           this.code.u32(args[0].index);
           text += ` $${args[0].name}`;
@@ -707,7 +742,7 @@ class FnGen {
 
   /** Give a variable its wasm locals (one per leaf), reusing free ones. */
   declare(sym) {
-    const names = isStruct(sym.type) ? sym.type.leafPaths.map((p) => `${sym.name}.${p}`) : [sym.name];
+    const names = isAggregate(sym.type) ? sym.type.leafPaths.map((p) => `${sym.name}.${p}`) : [sym.name];
     const idx = leafTypes(sym.type).map((t, i) => {
       const slot = this.temp(t);
       this.slotNames[slot].push(names[i]);
@@ -870,7 +905,7 @@ class FnGen {
   }
 
   globalLeaf(sym, i) {
-    return { index: sym.index + i, name: isStruct(sym.type) ? `${sym.name}.${sym.type.leafPaths[i]}` : sym.name };
+    return { index: sym.index + i, name: isAggregate(sym.type) ? `${sym.name}.${sym.type.leafPaths[i]}` : sym.name };
   }
 
   // ---------------------------------------------------------------- places
@@ -915,7 +950,7 @@ class FnGen {
   }
 
   leafOffset(p, i) {
-    return p.offset + (isStruct(p.type) ? p.type.leafOffsets[i] : 0);
+    return p.offset + (isAggregate(p.type) ? p.type.leafOffsets[i] : 0);
   }
 
   memBase(p) {
@@ -929,14 +964,17 @@ class FnGen {
       this.extractLane(p.vec, p.lane);
       return;
     }
-    leafTypes(p.type).forEach((t, i) => {
-      if (p.kind === 'local') this.emit('local.get', p.idx[i]);
-      else if (p.kind === 'global') this.emit('global.get', this.globalLeaf(p.sym, p.leaf + i));
-      else {
-        this.memBase(p);
-        this.load(t, this.leafOffset(p, i));
-      }
-    });
+    leafTypes(p.type).forEach((_, i) => this.loadLeaf(p, i));
+  }
+
+  /** Push one leaf of the value at a place. */
+  loadLeaf(p, i) {
+    if (p.kind === 'local') this.emit('local.get', p.idx[i]);
+    else if (p.kind === 'global') this.emit('global.get', this.globalLeaf(p.sym, p.leaf + i));
+    else {
+      this.memBase(p);
+      this.load(leafTypes(p.type)[i], this.leafOffset(p, i));
+    }
   }
 
   /** Store the value on top of the stack into the place. */
@@ -1118,8 +1156,175 @@ class FnGen {
       case 'Block':
         this.block(s);
         return;
+      case 'Match':
+        this.match(s, 'void');
+        return;
     }
     throw new Error(`codegen: unknown statement ${s.kind}`);
+  }
+
+  // ----------------------------------------------------------------- match
+
+  /**
+   * A match. The scrutinee's leaves go into locals (a local variable that no
+   * arm changes is read in place), and the names an arm binds become aliases
+   * of those locals, so binding a field costs nothing. Then one br_table on
+   * the tag (or the int) jumps straight to the arm, when there are no guards
+   * and an int match's values span at most MAX_TABLE. Otherwise each arm in
+   * turn tests its values and its guard.
+   */
+  match(node, type) {
+    const arms = node.arms;
+    const dispatch = arms.length > 1 || arms.some((a) => a.guard);
+    const needed = new Set(dispatch ? [0] : []);
+    for (const a of arms) for (const b of a.bindings) for (const l of b.leaves) needed.add(l);
+    const { locals, temps } = this.scrutinee(node, needed);
+    for (const a of arms) for (const b of a.bindings) this.slots.set(b.sym, b.leaves.map((l) => locals[l]));
+    const end = {};
+    this.open('block', this.blockType(type), end);
+    const table = dispatch ? this.matchTable(node) : null;
+    if (!dispatch) {
+      this.armBody(arms[0], node);
+    } else if (table) {
+      const labels = arms.map(() => ({}));
+      for (let i = arms.length - 1; i >= 0; i--) this.open('block', VOID_BLOCK, labels[i]);
+      this.emit('local.get', locals[0]);
+      if (table.min !== 0) {
+        this.emit('i32.const', table.min);
+        this.emit('i32.sub');
+      }
+      // From the innermost block, arm i's block is i levels out.
+      this.emit('br_table', table.targets, table.otherwise, table.note);
+      arms.forEach((arm, i) => {
+        this.close();
+        this.armBody(arm, node);
+        if (i < arms.length - 1 && !(node.isStmt && returns(arm.body))) this.br(end);
+      });
+    } else {
+      arms.forEach((arm, i) => {
+        // A checked match handles every value, so the last arm (never guarded) needs no test.
+        if (i === arms.length - 1 && !arm.guard) return this.armBody(arm, node);
+        const next = {};
+        this.open('block', VOID_BLOCK, next);
+        const [lo, hi] = node.space;
+        if (!(arm.cases.length === 1 && arm.cases[0][0] === lo && arm.cases[0][1] === hi)) {
+          this.testCases(arm.cases, locals[0], true);
+          this.brIf(next, 'no match: next arm');
+        }
+        if (arm.guard) {
+          this.expr(arm.guard);
+          this.emit('i32.eqz');
+          this.brIf(next, 'guard is false: next arm');
+        }
+        this.armBody(arm, node);
+        if (!(node.isStmt && returns(arm.body))) this.br(end);
+        this.close();
+      });
+    }
+    this.close();
+    this.release(...temps);
+  }
+
+  armBody(arm, node) {
+    this.lineComment(arm.span);
+    if (!node.isStmt) this.expr(arm.body);
+    else if (arm.body.kind === 'Block') this.block(arm.body);
+    else this.stmt(arm.body);
+  }
+
+  /**
+   * Get the leaves of the value being matched into locals: locals[i] holds
+   * leaf i for each i in `needed`; other leaves are never read.
+   */
+  scrutinee(node, needed) {
+    const e = node.scrutinee;
+    if (e.constValue === undefined && e.kind === 'Ident' && e.sym.kind === 'local' && !assignsTo(node.arms, e.sym)) {
+      return { locals: this.localIndices(e.sym), temps: [] };
+    }
+    const types = leafTypes(e.type);
+    const locals = [];
+    const temps = [];
+    const p = e.constValue === undefined ? this.place(e) : null;
+    if (p) {
+      for (const i of [...needed].sort((a, b) => a - b)) {
+        if (p.kind === 'lane') this.loadPlace(p); // one lane of a vector: a scalar, so i is 0
+        else this.loadLeaf(p, i);
+        locals[i] = this.temp(types[i]);
+        temps.push(locals[i]);
+        this.emit('local.set', locals[i]);
+      }
+      this.release(...p.temps);
+    } else {
+      this.expr(e);
+      for (let i = types.length - 1; i >= 0; i--) {
+        if (!needed.has(i)) {
+          this.emit('drop');
+          continue;
+        }
+        locals[i] = this.temp(types[i]);
+        temps.push(locals[i]);
+        this.emit('local.set', locals[i]);
+      }
+    }
+    return { locals, temps };
+  }
+
+  /**
+   * A jump table for a match without guards: targets[v - min] is the arm for
+   * value v; values outside min..max (only an int match has them) all go to
+   * the first arm that handles everything. Null when the values are too
+   * spread out for a table.
+   */
+  matchTable(node) {
+    const arms = node.arms;
+    if (arms.some((a) => a.guard)) return null;
+    const [slo, shi] = node.space;
+    let min = slo;
+    let max = shi;
+    if (node.scrutinee.type === 'int') {
+      const finite = arms.flatMap((a) => a.cases).filter(([lo, hi]) => !(lo === slo && hi === shi));
+      if (!finite.length) return null;
+      min = Math.min(...finite.map((c) => c[0]));
+      max = Math.max(...finite.map((c) => c[1]));
+      if (max - min >= MAX_TABLE) return null;
+    }
+    const armOf = (v) => arms.findIndex((a) => a.cases.some(([lo, hi]) => lo <= v && v <= hi));
+    const targets = [];
+    for (let v = min; v <= max; v++) targets.push(armOf(v));
+    const otherwise = min > slo ? armOf(min - 1) : max < shi ? armOf(max + 1) : targets[targets.length - 1];
+    const E = node.scrutinee.type;
+    const note = isEnum(E) ? E.variants.map((v) => v.name).join(' ') : null;
+    return { min, targets, otherwise, note };
+  }
+
+  /**
+   * Push whether the int in `local` lies in one of the [lo, hi] intervals
+   * (with `negate`, whether it lies in none of them).
+   */
+  testCases(cases, local, negate = false) {
+    // a single comparison is negated by flipping it; several are or-ed first
+    const flip = negate && cases.length === 1;
+    cases.forEach(([lo, hi], i) => {
+      this.emit('local.get', local);
+      if (lo === hi) {
+        this.emit('i32.const', lo);
+        this.emit(flip ? 'i32.ne' : 'i32.eq');
+      } else if (lo === INT_MIN) {
+        this.emit('i32.const', hi);
+        this.emit(flip ? 'i32.gt_s' : 'i32.le_s');
+      } else if (hi === INT_MAX) {
+        this.emit('i32.const', lo);
+        this.emit(flip ? 'i32.lt_s' : 'i32.ge_s');
+      } else {
+        // lo <= x <= hi as one unsigned comparison: x - lo <= hi - lo
+        this.emit('i32.const', lo);
+        this.emit('i32.sub');
+        this.emit('i32.const', (hi - lo) | 0);
+        this.emit(flip ? 'i32.gt_u' : 'i32.le_u');
+      }
+      if (i) this.emit('i32.or');
+    });
+    if (negate && !flip) this.emit('i32.eqz');
   }
 
   assign(s) {
@@ -1129,7 +1334,7 @@ class FnGen {
 
     // Fast path: scalar element of a scalar array. The address goes on the
     // stack first, so no temps are needed for a plain store.
-    if (t.kind === 'Index' && t.indexKind === 'array' && !isStruct(type)) {
+    if (t.kind === 'Index' && t.indexKind === 'array' && !isAggregate(type)) {
       const arr = t.sym;
       this.arrayOffset(t);
       if (compound) {
@@ -1170,7 +1375,7 @@ class FnGen {
   }
 
   constant(type, v) {
-    if (isStruct(type)) {
+    if (isAggregate(type)) {
       type.leafTypes.forEach((t, i) => this.constant(t, v[i]));
       return;
     }
@@ -1277,7 +1482,10 @@ class FnGen {
           this.close();
           return;
         }
-        if (isStruct(e.left.type) || isStruct(e.right.type)) {
+        if (isEnum(e.left.type) && (e.left.constValue !== undefined || e.right.constValue !== undefined)) {
+          return this.enumEqualsConst(e); // only == and != reach here
+        }
+        if (isAggregate(e.left.type) || isAggregate(e.right.type)) {
           const A = this.materialize(e.left, [e.right]);
           const B = this.materialize(e.right);
           if (e.op === '==' || e.op === '!=') this.structEquals(e.op, e.left.type, A, B);
@@ -1314,9 +1522,11 @@ class FnGen {
         return this.call(e);
       case 'MethodCall':
         return this.methodCall(e);
+      case 'Match':
+        return this.match(e, e.type);
       case 'Index':
         if (e.indexKind === 'array') {
-          if (isStruct(e.type)) {
+          if (isAggregate(e.type)) {
             const p = this.place(e);
             this.loadPlace(p);
             this.release(...p.temps);
@@ -1452,15 +1662,42 @@ class FnGen {
     S.leafTypes.forEach((t, i) => {
       this.emit('local.get', A.locals[i]);
       this.emit('local.get', B.locals[i]);
-      if (isVector(t)) {
-        this.emit(`${shapeOf(t)}.eq`);
-        this.emit(laneCount(t) === 2 ? 'i64x2.all_true' : 'i32x4.all_true');
-      } else {
-        this.emit(t === 'float' ? 'f64.eq' : 'i32.eq');
-      }
+      this.leafEquals(t);
       if (i > 0) this.emit('i32.and');
     });
     if (op === '!=') this.emit('i32.eqz');
+  }
+
+  /** Stack: [a, b] (one leaf each) -> [a == b] */
+  leafEquals(t) {
+    if (isVector(t)) {
+      this.emit(`${shapeOf(t)}.eq`);
+      this.emit(laneCount(t) === 2 ? 'i64x2.all_true' : 'i32x4.all_true');
+    } else {
+      this.emit(t === 'float' ? 'f64.eq' : 'i32.eq');
+    }
+  }
+
+  /**
+   * An enum compared with a constant. The constant's variant is known, so
+   * only the tag and that variant's fields are compared: in a value with the
+   * same tag, every other slot is zero anyway. `d == Dir.Up` is one i32.eq.
+   */
+  enumEqualsConst(e) {
+    const [x, k] = e.right.constValue !== undefined ? [e.left, e.right] : [e.right, e.left];
+    const E = x.type;
+    const v = E.variants[k.constValue[0]];
+    const leaves = [0, ...v.fieldLeaves.flat()];
+    const X = this.materialize(x);
+    leaves.forEach((l, i) => {
+      this.emit('local.get', X.locals[l]);
+      this.constant(E.leafTypes[l], k.constValue[l]);
+      if (leaves.length === 1 && e.op === '!=') this.emit('i32.ne');
+      else this.leafEquals(E.leafTypes[l]);
+      if (i > 0) this.emit('i32.and');
+    });
+    if (leaves.length > 1 && e.op === '!=') this.emit('i32.eqz');
+    this.release(...X.temps);
   }
 
   /** Binary operator on two values already on the stack (used by compound assignment). */
@@ -1586,7 +1823,7 @@ class FnGen {
       case 'print': {
         // Evaluate every argument before printing anything: an argument may
         // call a function that prints, and the host builds one line at a time.
-        const vals = e.args.map((a, i) => (a.constValue !== undefined && !isStruct(a.type) && !isVector(a.type) ? null : this.materialize(a, e.args.slice(i + 1))));
+        const vals = e.args.map((a, i) => (a.constValue !== undefined && !isAggregate(a.type) && !isVector(a.type) ? null : this.materialize(a, e.args.slice(i + 1))));
         e.args.forEach((a, i) => {
           if (i) this.printText(' ');
           if (vals[i]) this.printLeaves(a.type, vals[i].locals);
@@ -1633,6 +1870,7 @@ class FnGen {
   }
 
   methodCall(e) {
+    if (e.variant) return this.variantValue(e);
     const m = e.method;
     if (e.isStatic) {
       this.callExprs(m, e.args);
@@ -1653,39 +1891,85 @@ class FnGen {
     this.release(...p.temps);
   }
 
+  /**
+   * Enum.Variant(args): the tag, then every slot gets one of the fields'
+   * leaves or a zero. When each field's leaves sit in consecutive slots (the
+   * usual case), the arguments are pushed in place, zeros around them.
+   */
+  variantValue(e) {
+    const { E, v } = e.variant;
+    const types = E.leafTypes;
+    const inPlace = v.fieldLeaves.every((ls) => ls.every((l, k) => k === 0 || l === ls[k - 1] + 1));
+    if (inPlace) {
+      this.emit('i32.const', v.tag);
+      let next = 1;
+      e.args.forEach((a, i) => {
+        const ls = v.fieldLeaves[i];
+        for (; next < ls[0]; next++) this.zero(types[next]);
+        this.expr(a);
+        next = ls[ls.length - 1] + 1;
+      });
+      for (; next < types.length; next++) this.zero(types[next]);
+      return;
+    }
+    const vals = e.args.map((a, i) => this.materialize(a, e.args.slice(i + 1)));
+    const from = new Map();
+    v.fieldLeaves.forEach((ls, i) => ls.forEach((l, k) => from.set(l, vals[i].locals[k])));
+    this.emit('i32.const', v.tag);
+    for (let l = 1; l < types.length; l++) {
+      if (from.has(l)) this.emit('local.get', from.get(l));
+      else this.zero(types[l]);
+    }
+    for (const x of vals) this.release(...x.temps);
+  }
+
   printText(s) {
     this.emit('i32.const', this.gen.intern(s));
     this.callImport('__print_s');
   }
 
+  /** Print a value whose leaves are in `locals`, the way you'd write it: Vec3(1.0, 2.0, 3.0), Shape.Empty */
   printLeaves(type, locals) {
     if (isStruct(type)) {
-      this.printStruct(type, locals, 0);
+      this.printText(`${type.name}(`);
+      type.fields.forEach((f, i) => {
+        if (i) this.printText(', ');
+        const start = type.fieldLeaf[i];
+        this.printLeaves(f.type, locals.slice(start, start + leafTypes(f.type).length));
+      });
+      this.printText(')');
+    } else if (isEnum(type)) {
+      this.printEnum(type, locals);
     } else if (isVector(type)) {
       this.printVector(type, locals[0]);
     } else {
       this.emit('local.get', locals[0]);
-      this.callImport(`__print_${type[0]}`);
+      this.callImport(printImport(type));
     }
   }
 
-  /** Prints like the constructor call that would make it: Vec3(1.0, 2.0, 3.0) */
-  printStruct(S, locals, start) {
-    this.printText(`${S.name}(`);
-    let k = start;
-    S.fields.forEach((f, i) => {
-      if (i) this.printText(', ');
-      if (isStruct(f.type)) {
-        this.printStruct(f.type, locals, k);
-        k += f.type.leafTypes.length;
-      } else if (isVector(f.type)) {
-        this.printVector(f.type, locals[k++]);
-      } else {
-        this.emit('local.get', locals[k++]);
-        this.callImport(`__print_${f.type[0]}`);
+  /** Prints like the expression that makes it: Shape.Circle(Vec2(0.0, 0.0), 1.0), Dir.Up */
+  printEnum(E, locals) {
+    const variant = (v) => {
+      this.printText(`${E.name}.${v.name}${v.fields.length ? '(' : ''}`);
+      v.fields.forEach((f, i) => {
+        if (i) this.printText(', ');
+        this.printLeaves(f.type, v.fieldLeaves[i].map((l) => locals[l]));
+      });
+      if (v.fields.length) this.printText(')');
+    };
+    const last = E.variants.length - 1;
+    E.variants.forEach((v, i) => {
+      if (i < last) {
+        this.emit('local.get', locals[0]);
+        this.emit('i32.const', v.tag);
+        this.emit('i32.eq');
+        this.open('if', VOID_BLOCK);
       }
+      variant(v);
+      if (i < last) this.emit('else');
     });
-    this.printText(')');
+    for (let i = 0; i < last; i++) this.close();
   }
 
   /** Prints like the constructor: f32x4(1.0, 2.5, 3.0, 4.0) */

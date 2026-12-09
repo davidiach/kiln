@@ -48,6 +48,8 @@ const isRed = ({ r, g, b }) => r > 150 && g < 100 && b < 100;
 const isLit = ({ r, g, b }) => r + g + b > 200;
 const isWhite = ({ r, g, b }) => r > 200 && g > 200 && b > 200;
 const isOrange = ({ r, g, b }) => r > 200 && g > 110 && g < 210 && b < 130;
+const isYellow = ({ r, g, b }) => r > 200 && g > 150 && b < 100;
+const isGreen = ({ r, g, b }) => g > 150 && r < 120 && b < 140;
 
 export const LESSONS = [
   {
@@ -329,6 +331,119 @@ fn frame(t: float) {
 }
 `,
     check: (c) => c.elapsed > 6 && c.screen.count(isOrange, 0, 0, 320, 240, 2) >= 15,
+  },
+  {
+    id: 'enums',
+    title: 'Enums and match',
+    body: `<p>An <code>enum</code> is a type whose value is one of a few named <em>variants</em>: <code>enum Light { Red, Yellow, Green }</code>. You write one as <code>Light.Red</code>.</p>
+<p><code>match</code> picks an arm by the variant: <code>match l { Red =&gt; 70, Yellow =&gt; 120, Green =&gt; 170 }</code>. The compiler checks that every variant has an arm, so if you add a variant later, it shows you each <code>match</code> that needs updating. <code>_</code> is a catch-all arm that covers everything left.</p>
+<p>Variants can carry fields too, like <code>Fire(life: int)</code>, and an arm can name them: <code>Fire(life) =&gt; ...</code>. The Reference tab and the <em>Falling sand</em> example have more.</p>`,
+    task: `The light changes, but only red ever shows: the <code>_</code> arm paints the other two grey. Give yellow and green their own colors, then watch a full cycle.`,
+    code: `enum Light { Red, Green, Yellow }
+
+var light = Light.Red;
+var changed = 0.0;
+
+fn next(l: Light) -> Light {
+  return match l {
+    Red => Light.Green,
+    Green => Light.Yellow,
+    Yellow => Light.Red,
+  };
+}
+
+// How many seconds each light stays on.
+fn seconds(l: Light) -> float {
+  return match l {
+    Yellow => 0.7,
+    _ => 2.0,
+  };
+}
+
+fn height(l: Light) -> int {
+  return match l {
+    Red => 70,
+    Yellow => 120,
+    Green => 170,
+  };
+}
+
+fn color(l: Light) -> int {
+  return match l {
+    Red => 0xff3030,
+    _ => 0x505050,
+  };
+}
+
+fn frame(t: float) {
+  if t - changed > seconds(light) {
+    light = next(light);
+    changed = t;
+  }
+  clear(0x87a0b0);
+  rect(128, 38, 64, 164, 0x303030);
+  circle(160, 70, 22, 0x202020);
+  circle(160, 120, 22, 0x202020);
+  circle(160, 170, 22, 0x202020);
+  circle(160, height(light), 22, color(light));
+}
+`,
+    solution: `enum Light { Red, Green, Yellow }
+
+var light = Light.Red;
+var changed = 0.0;
+
+fn next(l: Light) -> Light {
+  return match l {
+    Red => Light.Green,
+    Green => Light.Yellow,
+    Yellow => Light.Red,
+  };
+}
+
+// How many seconds each light stays on.
+fn seconds(l: Light) -> float {
+  return match l {
+    Yellow => 0.7,
+    _ => 2.0,
+  };
+}
+
+fn height(l: Light) -> int {
+  return match l {
+    Red => 70,
+    Yellow => 120,
+    Green => 170,
+  };
+}
+
+fn color(l: Light) -> int {
+  return match l {
+    Red => 0xff3030,
+    Yellow => 0xffc020,
+    Green => 0x30d050,
+  };
+}
+
+fn frame(t: float) {
+  if t - changed > seconds(light) {
+    light = next(light);
+    changed = t;
+  }
+  clear(0x87a0b0);
+  rect(128, 38, 64, 164, 0x303030);
+  circle(160, 70, 22, 0x202020);
+  circle(160, 120, 22, 0x202020);
+  circle(160, 170, 22, 0x202020);
+  circle(160, height(light), 22, color(light));
+}
+`,
+    check: (c) => {
+      const lit = (pred, y) => c.screen.count(pred, 140, y - 18, 181, y + 19, 2) >= 20;
+      if (lit(isYellow, 120)) c.memo.yellow = true;
+      if (lit(isGreen, 170)) c.memo.green = true;
+      return Boolean(c.memo.yellow && c.memo.green);
+    },
   },
   {
     id: 'sound',

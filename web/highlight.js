@@ -1,6 +1,6 @@
 // Syntax highlighting for Kiln source and WAT listings, producing HTML.
 
-const KEYWORDS = new Set(['fn', 'let', 'var', 'const', 'if', 'else', 'while', 'for', 'in', 'break', 'continue', 'return', 'true', 'false', 'as', 'export', 'struct', 'impl', 'self']);
+const KEYWORDS = new Set(['fn', 'let', 'var', 'const', 'if', 'else', 'while', 'for', 'in', 'break', 'continue', 'return', 'true', 'false', 'as', 'export', 'struct', 'enum', 'impl', 'match', 'self']);
 const TYPES = new Set(['int', 'float', 'bool', 'str', 'f32x4', 'i32x4', 'boolx4', 'f64x2', 'boolx2']);
 
 const TOKEN = /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"\\\n]|\\.)*"?)|(0[xX][0-9a-fA-F_]*|0[bB][01_]*|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)|([A-Za-z_]\w*)|(\s+)|([\s\S])/g;
@@ -61,7 +61,7 @@ export function highlightKiln(src, marks = []) {
   return html;
 }
 
-const WAT_TOKEN = /(\$[\w.|]+)|("(?:[^"\\]|\\.)*")|\b((?:i32|i64|f64|f32|v128|f32x4|i32x4|f64x2|i64x2)\.[a-z_0-9]+|local\.\w+|global\.\w+|call|block|loop|if|else|end|br_if|br|return|drop|select|unreachable)\b|\b(module|func|param|result|local|import|export|memory|global|mut|data|type|offset)\b|(-?\b\d[\w.+-]*|\bnan\b|\binf\b)/g;
+const WAT_TOKEN = /(\$[\w.|/+]+)|("(?:[^"\\]|\\.)*")|\b((?:i32|i64|f64|f32|v128|f32x4|i32x4|f64x2|i64x2)\.[a-z_0-9]+|local\.\w+|global\.\w+|call|block|loop|if|else|end|br_table|br_if|br|return|drop|select|unreachable)\b|\b(module|func|param|result|local|import|export|memory|global|mut|data|type|offset)\b|(-?\b\d[\w.+-]*|\bnan\b|\binf\b)/g;
 
 /** Highlight a WAT listing line by line. */
 export function highlightWat(wat) {

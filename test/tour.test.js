@@ -92,6 +92,12 @@ const ALTERNATIVES = {
       '  if pos.x > 310.0 { vel.x = -abs(vel.x); }\n  if pos.x < 10.0 { vel.x = abs(vel.x); }\n  clear(0x101820);',
     ),
   ],
+  enums: [
+    LESSONS.find((l) => l.id === 'enums').code.replace(
+      '    Red => 0xff3030,\n    _ => 0x505050,',
+      '    Red => 0xff3030,\n    Green => 0x00ff00,\n    _ => 0xffff00,',
+    ),
+  ],
 };
 
 for (const [id, variants] of Object.entries(ALTERNATIVES)) {

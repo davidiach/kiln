@@ -151,7 +151,7 @@ test('method errors', () => {
   has(e('fn main() { let v = Vec2(1.0, 2.0); print(v.zero()); }'), /'Vec2\.zero' doesn't take self; call it as Vec2\.zero\(\.\.\.\)/);
   has(e('fn main() { let v = Vec2(1.0, 2.0); v.dot(); }'), /'Vec2\.dot' takes 1 argument but 0 were given.*dot\(self, o: Vec2\) -> float/);
   has(e('fn main() { let v = Vec2(1.0, 2.0); print(length(v)); }'), /'length' is a method of Vec2; call it on a value: value\.length\(\.\.\.\)/);
-  has(errors('impl Nope { fn a(self) {} }\nfn main() {}'), /unknown struct 'Nope'/);
+  has(errors('impl Nope { fn a(self) {} }\nfn main() {}'), /unknown struct or enum 'Nope'/);
   has(errors('impl int { fn a(self) {} }\nfn main() {}'), /methods can only be added to structs/);
   has(e('impl Vec2 { fn dot(self) -> float { return 0.0; } }\nfn main() {}'), /already has a method named 'dot'/);
   has(e('impl Vec2 { fn x(self) -> float { return 0.0; } }\nfn main() {}'), /has a field named 'x'/);

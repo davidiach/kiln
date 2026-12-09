@@ -103,14 +103,15 @@ class Parser {
     if (this.is('let') || this.is('var')) return this.global();
     if (this.is('const')) return this.constDecl();
     if (this.is('struct')) return this.structDecl();
+    if (this.is('enum')) return this.enumDecl();
     if (this.is('impl')) return this.implBlock();
-    throw this.error(`expected a function, 'struct', 'impl', 'let', 'var' or 'const' at top level, found ${this.describe(t)}`, t);
+    throw this.error(`expected a function, 'struct', 'enum', 'impl', 'let', 'var' or 'const' at top level, found ${this.describe(t)}`, t);
   }
 
   /** impl Name { fn method(self, ...) { } ... } */
   implBlock() {
     const kw = this.expect('impl');
-    const nameTok = this.ident('a struct name');
+    const nameTok = this.ident('a struct or enum name');
     const open = this.expect('{', `after 'impl ${nameTok.text}'`);
     const methods = [];
     while (!this.is('}')) {
@@ -141,6 +142,46 @@ class Parser {
     if (this.peek().kind === 'eof') throw this.error("unclosed struct: expected '}'", open);
     this.expect('}', 'to close the struct');
     return { kind: 'Struct', name: nameTok.text, nameSpan: nameTok, fields, span: nameTok };
+  }
+
+  /**
+   * enum Shape { Circle(center: Vec2, radius: float), Rect(min: Vec2, max: Vec2), Empty }
+   * Fields may be named or not: Circle(Vec2, float) is fine too.
+   */
+  enumDecl() {
+    this.expect('enum');
+    const nameTok = this.ident('an enum name');
+    const open = this.peek();
+    this.expect('{', `after 'enum ${nameTok.text}'`);
+    const variants = [];
+    while (!this.is('}')) {
+      if (this.peek().kind === 'eof') throw this.error("unclosed enum: expected '}'", open);
+      const vTok = this.ident('a variant name');
+      const fields = [];
+      if (this.is('{')) throw this.error(`a variant's fields go in parentheses: ${vTok.text}(x: float, y: float)`);
+      if (this.eat('(')) {
+        while (!this.is(')')) {
+          const t0 = this.peek();
+          const t1 = this.peek(1);
+          if (t0.kind === 'ident' && t1.kind === 'punct' && t1.text === ':') {
+            this.next();
+            this.next();
+            fields.push({ name: t0.text, type: this.type(), span: t0 });
+          } else {
+            const type = this.type();
+            fields.push({ name: String(fields.length), type, span: type.span, unnamed: true });
+          }
+          if (!this.eat(',')) break;
+        }
+        this.expect(')', `to close the fields of '${vTok.text}'`);
+      }
+      variants.push({ name: vTok.text, fields, span: vTok });
+      if (this.is(';')) throw this.error("separate variants with ',' rather than ';'");
+      if (!this.eat(',')) break;
+    }
+    if (this.peek().kind === 'eof') throw this.error("unclosed enum: expected '}'", open);
+    this.expect('}', 'to close the enum');
+    return { kind: 'Enum', name: nameTok.text, nameSpan: nameTok, variants, span: nameTok };
   }
 
   fn(exported, startTok, isMethod = false) {
@@ -276,9 +317,11 @@ class Parser {
       return { kind: 'Return', value, span: t };
     }
     if (this.is('{')) return this.block();
+    if (this.is('match')) return this.match(true);
     if (this.is('fn')) throw this.error('functions must be declared at top level, not inside other functions');
     if (this.is('const')) throw this.error("'const' declarations must be at top level; use 'let' inside functions");
     if (this.is('struct')) throw this.error('structs must be declared at top level');
+    if (this.is('enum')) throw this.error('enums must be declared at top level');
     if (this.is('impl')) throw this.error('impl blocks must be at top level');
 
     const expr = this.expr();
@@ -297,6 +340,184 @@ class Parser {
     }
     this.expect(';', 'after expression');
     return { kind: 'ExprStmt', expr, span: expr.span };
+  }
+
+  // ---------------------------------------------------------------- match
+
+  /**
+   * match value { Pattern => ..., ... }. As a statement, each arm runs a
+   * statement (a block, or one simple statement ending in ';' or ','); as an
+   * expression, each arm gives a value and arms are separated by ','.
+   */
+  match(isStmt) {
+    const kw = this.expect('match');
+    const scrutinee = this.expr();
+    if (!this.is('{')) throw this.error(`expected '{' after the value to match, found ${this.describe(this.peek())}`);
+    const open = this.next();
+    const arms = [];
+    while (!this.is('}')) {
+      if (this.peek().kind === 'eof') throw this.error("unclosed match: expected '}'", open);
+      const first = this.peek();
+      const patterns = [this.pattern()];
+      while (this.eat('|')) patterns.push(this.pattern());
+      let guard = null;
+      if (this.eat('if')) guard = this.expr();
+      if (!this.is('=>')) {
+        const hint = this.is('=') || this.is('->') || this.is(':') ? "arms look like 'Pattern => ...'" : undefined;
+        throw this.error(`expected '=>' after the pattern, found ${this.describe(this.peek())}`, this.peek(), hint);
+      }
+      const arrow = this.next();
+      let body;
+      if (isStmt) {
+        if (this.is('{')) {
+          body = this.block();
+          this.eat(',');
+        } else {
+          body = this.armStatement();
+        }
+      } else {
+        if (this.is('{')) {
+          throw this.error("a match that gives a value needs a value after '=>', not a block", this.peek(),
+            'use a match statement instead, or move the code into a function and call it here');
+        }
+        body = this.expr();
+        if (!this.eat(',') && !this.is('}')) {
+          throw this.error(`expected ',' or '}' after this arm, found ${this.describe(this.peek())}`);
+        }
+      }
+      arms.push({ patterns, guard, body, span: first, arrowSpan: arrow });
+    }
+    const close = this.next();
+    return { kind: 'Match', scrutinee, arms, isStmt, span: kw, endSpan: close };
+  }
+
+  /** One simple statement as a match arm: an assignment, a call, return, break or continue. */
+  armStatement() {
+    const t = this.peek();
+    const end = (what) => {
+      if (this.eat(';') || this.eat(',') || this.is('}')) return;
+      throw this.error(`expected ';' after ${what}, found ${this.describe(this.peek())}`);
+    };
+    if (this.is('let') || this.is('var')) {
+      throw this.error(`a variable declared as a whole match arm would go out of scope at once; wrap the arm in braces: Pattern => { ${t.text} ... }`);
+    }
+    if (this.is('if') || this.is('while') || this.is('for') || this.is('match')) {
+      // these end with their own '}'
+      const s = this.statement();
+      this.eat(',');
+      return s;
+    }
+    if (this.is('break') || this.is('continue')) {
+      this.next();
+      end(`'${t.text}'`);
+      return { kind: t.text === 'break' ? 'Break' : 'Continue', span: t };
+    }
+    if (this.is('return')) {
+      this.next();
+      let value = null;
+      if (!this.is(';') && !this.is(',') && !this.is('}')) value = this.expr();
+      end('return');
+      return { kind: 'Return', value, span: t };
+    }
+    const expr = this.expr();
+    const opTok = this.peek();
+    if (opTok.kind === 'punct' && ASSIGN_OPS.has(opTok.text)) {
+      this.next();
+      if (expr.kind !== 'Ident' && expr.kind !== 'Index' && expr.kind !== 'Field') {
+        throw new CompileError("can't assign to this expression", expr.span, 'only variables, fields and array elements can be assigned');
+      }
+      const value = this.expr();
+      end('assignment');
+      return { kind: 'Assign', target: expr, op: opTok.text === '=' ? '=' : opTok.text.slice(0, -1), value, span: opTok };
+    }
+    end('expression');
+    return { kind: 'ExprStmt', expr, span: expr.span };
+  }
+
+  /**
+   * Patterns: _  42  -1  'a'..='z'-style ranges (1..=9, 0..10)  true  false
+   * a constant's name, a name to bind, or an enum variant: Circle, Circle(c, r),
+   * Circle(_, r), Circle(c, ..), Shape.Circle(..).
+   */
+  pattern() {
+    const t = this.peek();
+    if (t.kind === 'string') throw this.error("strings can't be matched", t, 'compare characters with s[i] instead');
+    if (t.kind === 'float') throw this.error("floats can't be matched", t, 'match works on ints, bools and enums; for floats use if / else if with comparisons');
+    if (t.kind === 'keyword' && (t.text === 'true' || t.text === 'false')) {
+      this.next();
+      return { kind: 'PBool', value: t.text === 'true', span: t };
+    }
+    if (t.kind === 'int' || (t.kind === 'punct' && t.text === '-')) {
+      const lo = this.patternInt();
+      return this.maybeRange(lo, t);
+    }
+    if (t.kind === 'ident') {
+      this.next();
+      if (t.text === '_') return { kind: 'PWild', span: t };
+      const path = [t.text];
+      let last = t;
+      while (this.eat('.')) {
+        last = this.ident('a variant name');
+        path.push(last.text);
+      }
+      if (path.length === 1 && (this.is('..') || this.is('..='))) return this.maybeRange({ name: t.text, span: t }, t);
+      let args = null;
+      let rest = false;
+      if (this.is('(')) {
+        this.next();
+        args = [];
+        while (!this.is(')')) {
+          const a = this.peek();
+          if (this.eat('..')) {
+            rest = true;
+            if (!this.is(')')) throw this.error("'..' skips the remaining fields, so it must come last", a);
+            break;
+          }
+          if (a.kind === 'ident' && a.text === '_') {
+            this.next();
+            args.push({ kind: 'PWild', span: a });
+          } else if (a.kind === 'ident') {
+            this.next();
+            args.push({ kind: 'PBind', name: a.text, span: a });
+          } else {
+            throw this.error(`expected a name, '_' or '..' for a field, found ${this.describe(a)}`, a,
+              'a variant pattern names its fields, like Circle(c, r); check values with a guard: Circle(c, r) if r > 1.0 => ...');
+          }
+          if (!this.eat(',')) break;
+        }
+        last = this.expect(')', 'to close the pattern');
+      }
+      return { kind: 'PName', path, args, rest, span: join(t, last) };
+    }
+    throw this.error(`expected a pattern, found ${this.describe(t)}`, t,
+      'patterns are numbers (1), ranges (1..=5), true / false, enum variants (Circle(c, r)) or _ for anything else');
+  }
+
+  patternInt() {
+    const t = this.peek();
+    if (this.eat('-')) {
+      const n = this.peek();
+      if (n.kind !== 'int') throw this.error(`expected a number after '-' in a pattern, found ${this.describe(n)}`, n);
+      this.next();
+      return { value: -n.value | 0, span: join(t, n) };
+    }
+    if (t.kind === 'ident') {
+      this.next();
+      return { name: t.text, span: t };
+    }
+    if (t.kind !== 'int') throw this.error(`expected a number, found ${this.describe(t)}`, t);
+    this.next();
+    return { value: t.value, span: t };
+  }
+
+  maybeRange(lo, first) {
+    if (this.is('..') || this.is('..=')) {
+      const inclusive = this.next().text === '..=';
+      const hi = this.patternInt();
+      return { kind: 'PRange', lo, hi, inclusive, span: join(first, hi.span) };
+    }
+    if (lo.name !== undefined) return { kind: 'PName', path: [lo.name], args: null, rest: false, span: lo.span };
+    return { kind: 'PInt', value: lo.value, span: lo.span };
   }
 
   condition(what) {
@@ -452,6 +673,7 @@ class Parser {
         if (t.text === 'if') {
           throw this.error("'if' is a statement in Kiln; for a conditional value use 'cond ? a : b'");
         }
+        if (t.text === 'match') return this.match(false);
         break;
       case 'punct':
         if (t.text === '(') {

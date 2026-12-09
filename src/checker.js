@@ -10,7 +10,7 @@
 import { CompileError, suggest } from './errors.js';
 import { INTRINSICS, IMPORTS, SPECIAL, FOLDABLE, nearest, isBuiltinName, signatureText } from './builtins.js';
 import {
-  isStruct, leafTypes, leafCount, numericKind, layoutStruct, sizeOf,
+  isStruct, isEnum, isAggregate, isPlainEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
   isVector, isMask, laneType, laneCount, laneNames, maskOf, vectorOf, VECTORS,
 } from './types.js';
 
@@ -21,6 +21,8 @@ const EQUALITY = new Set(['==', '!=']);
 const BITWISE = new Set(['&', '|', '^']);
 const SHIFT = new Set(['<<', '>>', '>>>']);
 const MAX_MEMORY = 64 * 1024 * 1024;
+const INT_MIN = -2147483648;
+const INT_MAX = 2147483647;
 
 export function check(units) {
   const c = new Checker();
@@ -45,6 +47,7 @@ class Checker {
     this.arrays = [];
     this.consts = [];
     this.structs = [];
+    this.enums = [];
     this.impls = [];
     this.fn = null;
     this.scopes = [];
@@ -70,6 +73,10 @@ class Checker {
       this.origin = s.origin;
       this.resolveStruct(s);
     }
+    for (const E of this.enums) {
+      this.origin = E.origin;
+      this.resolveEnum(E);
+    }
     for (const { item, origin } of this.impls) {
       this.origin = origin;
       this.declareImpl(item, origin);
@@ -78,7 +85,7 @@ class Checker {
       this.origin = f.origin;
       this.resolveSignature(f);
     }
-    for (const S of this.structs) {
+    for (const S of [...this.structs, ...this.enums]) {
       this.origin = S.origin;
       this.checkOperators(S);
     }
@@ -135,6 +142,14 @@ class Checker {
         },
       };
       this.structs.push(sym);
+    } else if (item.kind === 'Enum') {
+      sym = {
+        kind: 'enum', name, decl: item, origin, variants: [], state: 'pending', methods: new Map(), operators: [],
+        toString() {
+          return this.name;
+        },
+      };
+      this.enums.push(sym);
     } else if (item.kind === 'Const' || (item.kind === 'Global' && !item.mutable && !isArrayDecl(item))) {
       // Top-level `let` is a named constant.
       sym = { kind: 'const', name, decl: item, origin, state: 'pending', type: 'error', value: undefined, untyped: false };
@@ -152,14 +167,16 @@ class Checker {
   /** Resolve a type annotation to a scalar type name or a struct symbol. */
   valueType(node, inStruct = false) {
     if (node.kind === 'ArrayType') {
-      if (inStruct) this.err("struct fields can't be arrays", node.span, 'use an array of structs instead: var items: [Item; 16];');
+      if (inStruct === 'enum') this.err("an enum variant's fields can't be arrays", node.span, 'keep the array at top level and store an index in the variant');
+      else if (inStruct) this.err("struct fields can't be arrays", node.span, 'use an array of structs instead: var items: [Item; 16];');
       else this.err('array types are only allowed for top-level variables', node.span, 'declare the array outside of any function');
       return 'error';
     }
     if (SCALARS.includes(node.name) || isVector(node.name)) return node.name;
     const sym = this.top.get(node.name);
     if (sym && sym.kind === 'struct') return this.resolveStruct(sym) ? sym : 'error';
-    const names = [...SCALARS, ...VECTORS, ...this.structs.map((s) => s.name)];
+    if (sym && sym.kind === 'enum') return this.resolveEnum(sym) ? sym : 'error';
+    const names = [...SCALARS, ...VECTORS, ...this.structs.map((s) => s.name), ...this.enums.map((s) => s.name)];
     const s = suggest(node.name, names);
     this.err(`unknown type '${node.name}'`, node.span, s ? `did you mean '${s}'?` : `types are: ${names.join(', ')}`);
     return 'error';
@@ -187,15 +204,44 @@ class Checker {
     return true;
   }
 
-  /** Methods are functions named like 'Vec3.length', registered on their struct. */
+  resolveEnum(E) {
+    if (E.state === 'done') return true;
+    if (E.state === 'busy') {
+      this.err(`enum '${E.name}' contains itself`, E.decl.nameSpan,
+        "a value can't contain itself (there is no heap); keep the parts in an array and store an index instead");
+      return false;
+    }
+    E.state = 'busy';
+    const save = this.origin;
+    this.origin = E.origin;
+    if (!E.decl.variants.length) this.err(`enum '${E.name}' needs at least one variant`, E.decl.nameSpan);
+    const seen = new Set();
+    for (const v of E.decl.variants) {
+      if (seen.has(v.name)) this.err(`variant '${v.name}' is declared twice`, v.span);
+      seen.add(v.name);
+      const names = new Set();
+      const fields = v.fields.map((f) => {
+        if (!f.unnamed && names.has(f.name)) this.err(`field '${f.name}' is declared twice`, f.span);
+        names.add(f.name);
+        return { name: f.name, type: this.valueType(f.type, 'enum'), unnamed: !!f.unnamed };
+      });
+      E.variants.push({ name: v.name, fields, span: v.span });
+    }
+    layoutEnum(E);
+    E.state = 'done';
+    this.origin = save;
+    return true;
+  }
+
+  /** Methods are functions named like 'Vec3.length', registered on their struct (or enum). */
   declareImpl(item, origin) {
     const S = this.top.get(item.target);
-    if (!S || S.kind !== 'struct') {
+    if (!S || (S.kind !== 'struct' && S.kind !== 'enum')) {
       if (SCALARS.includes(item.target)) {
-        this.err(`methods can only be added to structs, not to ${item.target}`, item.targetSpan);
+        this.err(`methods can only be added to structs and enums, not to ${item.target}`, item.targetSpan);
       } else {
-        const s = suggest(item.target, this.structs.map((x) => x.name));
-        this.err(`unknown struct '${item.target}'`, item.targetSpan, s ? `did you mean '${s}'?` : undefined);
+        const s = suggest(item.target, [...this.structs, ...this.enums].map((x) => x.name));
+        this.err(`unknown struct or enum '${item.target}'`, item.targetSpan, s ? `did you mean '${s}'?` : undefined);
       }
       return;
     }
@@ -208,8 +254,12 @@ class Checker {
         this.err(`${S.name} already has a method named '${m.name}'`, m.nameSpan);
         continue;
       }
-      if (S.decl.fields.some((f) => f.name === m.name)) {
+      if (S.kind === 'struct' && S.decl.fields.some((f) => f.name === m.name)) {
         this.err(`${S.name} has a field named '${m.name}', so a method can't use that name too`, m.nameSpan);
+        continue;
+      }
+      if (S.kind === 'enum' && S.decl.variants.some((v) => v.name === m.name)) {
+        this.err(`${S.name} has a variant named '${m.name}', so a method can't use that name too`, m.nameSpan);
         continue;
       }
       const sym = {
@@ -286,7 +336,7 @@ class Checker {
    * forms: != is !(==), > is < swapped, <= is !(< swapped), >= is !(<).
    */
   userOperator(e, lt, rt) {
-    const cands = [...(isStruct(lt) ? lt.operators : []), ...(isStruct(rt) && rt !== lt ? rt.operators : [])].filter((o) => !o.bad && !o.unary);
+    const cands = [...(isAggregate(lt) ? lt.operators : []), ...(isAggregate(rt) && rt !== lt ? rt.operators : [])].filter((o) => !o.bad && !o.unary);
     if (!cands.length) return null;
     const fits = (node, t, want) => t === want || (want === 'float' && t === 'int' && this.coercible(node));
     const find = (op, swap) => {
@@ -530,7 +580,7 @@ class Checker {
   declareLocal(name, type, mutable, loopVar) {
     const sym = { kind: 'local', name, type, mutable, loopVar, index: this.fn.locals.length };
     // A struct local occupies one wasm local per leaf: v.x, v.y, v.z ...
-    if (isStruct(type)) type.leafTypes.forEach((t, i) => this.fn.locals.push({ name: `${name}.${type.leafPaths[i]}`, type: t }));
+    if (isAggregate(type)) type.leafTypes.forEach((t, i) => this.fn.locals.push({ name: `${name}.${type.leafPaths[i]}`, type: t }));
     else this.fn.locals.push({ name, type });
     this.scopes[this.scopes.length - 1].set(name, sym);
     return sym;
@@ -648,6 +698,9 @@ class Checker {
       case 'Block':
         this.block(s);
         return;
+      case 'Match':
+        this.match(s, false);
+        return;
       default:
         throw new Error(`unknown statement ${s.kind}`);
     }
@@ -748,8 +801,14 @@ class Checker {
   }
 
   unknownName(name, span) {
-    const s = suggest(name, [...this.visibleNames(), ...Object.keys(INTRINSICS), ...SPECIAL, ...Object.keys(IMPORTS)]);
+    const v = this.variantOwner(name);
+    const s = v ? `${v.name}.${name}` : suggest(name, [...this.visibleNames(), ...Object.keys(INTRINSICS), ...SPECIAL, ...Object.keys(IMPORTS)]);
     this.err(`unknown name '${name}'`, span, s ? `did you mean '${s}'?` : undefined);
+  }
+
+  /** The enum with a variant called `name`, for hints when the 'Enum.' prefix is missing. */
+  variantOwner(name) {
+    return this.enums.find((E) => E.decl.variants.some((v) => v.name === name)) ?? null;
   }
 
   exprInner(e) {
@@ -793,9 +852,14 @@ class Checker {
           case 'struct':
             this.err(`'${sym.name}' is a struct type; create a value like ${sym.name}(${sym.fields.map((f) => f.name).join(', ')})`, e.span);
             return 'error';
+          case 'enum':
+            this.err(`'${sym.name}' is an enum type; make a value with one of its variants, like ${sym.variants[0] ? variantSketch(sym.variants[0], false, sym.name) : `${sym.name}.Variant`}`, e.span);
+            return 'error';
         }
         return 'error';
       }
+      case 'Match':
+        return this.match(e, true);
       case 'Unary': {
         const t = this.expr(e.operand);
         if (t === 'error') return t;
@@ -805,7 +869,7 @@ class Checker {
           this.err(`can't apply '${e.op}' to ${t}`, e.span, hint);
           return 'error';
         }
-        if (e.op === '-' && isStruct(t)) {
+        if (e.op === '-' && isAggregate(t)) {
           const neg = t.operators.find((o) => o.op === '-' && o.unary && !o.bad);
           if (neg) {
             if (!this.fn) {
@@ -842,8 +906,13 @@ class Checker {
           this.err(`can't convert ${from} to ${to}`, e.span, hint);
           return 'error';
         }
-        if (from === 'str' || to === 'str' || from === 'void' || isStruct(from) || isStruct(to)) {
-          this.err(`can't convert ${from} to ${to}`, e.span);
+        if (isEnum(from) && to === 'int') {
+          if (isPlainEnum(from)) return 'int'; // its tag: 0 for the first variant, 1 for the next...
+          this.err(`can't convert ${from} to int, because its variants carry fields`, e.span, 'only enums whose variants have no fields convert to int; match on it instead');
+          return 'error';
+        }
+        if (from === 'str' || to === 'str' || from === 'void' || isAggregate(from) || isAggregate(to)) {
+          this.err(`can't convert ${from} to ${to}`, e.span, isEnum(to) ? `make ${article(to)} with one of its variants, like ${to}.${to.variants[0]?.name}` : undefined);
           return 'error';
         }
         return to;
@@ -865,6 +934,10 @@ class Checker {
       case 'MethodCall':
         return this.methodCall(e);
       case 'Field': {
+        if (e.target.kind === 'Ident' && !this.lookupLocal(e.target.name)) {
+          const E = this.top.get(e.target.name);
+          if (E && E.kind === 'enum') return this.unitVariant(e, E);
+        }
         const t = this.expr(e.target);
         if (t === 'error') return t;
         if (isVector(t)) {
@@ -876,6 +949,12 @@ class Checker {
           }
           e.lane = lane;
           return laneType(t);
+        }
+        if (isEnum(t)) {
+          const v = t.variants.find((x) => x.fields.some((f) => f.name === e.name));
+          this.err(`${t} values don't have fields`, e.nameSpan,
+            v ? `match on it to read its fields: match ${describeTarget(e.target)} { ${variantSketch(v, true)} => ..., _ => ... }` : undefined);
+          return 'error';
         }
         if (!isStruct(t)) {
           this.err(`${t} values don't have fields`, e.nameSpan);
@@ -937,7 +1016,7 @@ class Checker {
       this.err(`can't apply '${op}' to ${lt} and ${rt}`, e.opSpan ?? e.span, hint);
       return 'error';
     };
-    if (isStruct(lt) || isStruct(rt)) {
+    if (isAggregate(lt) || isAggregate(rt)) {
       const u = this.userOperator(e, lt, rt);
       if (u) {
         if (!this.fn) {
@@ -1034,6 +1113,10 @@ class Checker {
   structBinary(e, lt, rt, bad) {
     const op = e.op;
     if (EQUALITY.has(op)) return lt === rt ? 'bool' : bad();
+    if (isEnum(lt) || isEnum(rt)) {
+      const E = isEnum(lt) ? lt : rt;
+      return bad(COMPARE.has(op) ? `define it: impl ${E} { fn <(self, o: ${E}) -> bool { ... } } gives < > <= >=` : `enums only have == and != built in; match on them to work with their fields`);
+    }
     const S0 = isStruct(lt) ? lt : rt;
     if (!ARITH.has(op)) return bad(COMPARE.has(op) ? `define it: impl ${S0} { fn <(self, o: ${S0}) -> bool { ... } } gives < > <= >=` : `'${op}' doesn't work on structs`);
     const S = isStruct(lt) ? lt : rt;
@@ -1145,6 +1228,12 @@ class Checker {
       e.ctor = sym;
       return sym;
     }
+    if (sym && sym.kind === 'enum') {
+      e.args.forEach((a) => this.expr(a));
+      const v = sym.variants.find((x) => x.fields.length) ?? sym.variants[0];
+      this.err(`'${name}' is an enum; make a value with one of its variants`, e.calleeSpan, v ? `e.g. ${variantSketch(v, false, name)}` : undefined);
+      return 'error';
+    }
     if (sym) {
       if (sym.kind !== 'func') {
         e.args.forEach((a) => this.expr(a));
@@ -1182,9 +1271,50 @@ class Checker {
       this.err(`unknown function '${name}'`, e.calleeSpan, `'${name}' is a method of ${owner.name}; call it on a value: value.${name}(...)`);
       return 'error';
     }
+    const E = this.variantOwner(name);
+    if (E) {
+      this.err(`unknown function '${name}'`, e.calleeSpan, `'${name}' is a variant of ${E.name}; write ${E.name}.${name}(...)`);
+      return 'error';
+    }
     const s = suggest(name, [...this.top.keys(), ...Object.keys(INTRINSICS), ...SPECIAL, ...Object.keys(IMPORTS)]);
     this.err(`unknown function '${name}'`, e.calleeSpan, s ? `did you mean '${s}'?` : undefined);
     return 'error';
+  }
+
+  /** Enum.Variant(fields...): a value of the enum. */
+  variantCtor(e, E, v) {
+    e.callee = `${E.name}.${v.name}`;
+    if (!v.fields.length) {
+      e.args.forEach((a) => this.expr(a));
+      this.err(`${e.callee} has no fields`, e.span, `write it without parentheses: ${e.callee}`);
+      return 'error';
+    }
+    this.checkArgs(e, v.fields.map((f) => f.type), signatureText(e.callee, v.fields.map((f) => (f.unnamed ? `${f.type}` : `${f.name}: ${f.type}`)), E.name));
+    e.variant = { E, v };
+    return E;
+  }
+
+  /** Enum.Variant for a variant without fields. */
+  unitVariant(e, E) {
+    if (!this.resolveEnum(E)) return 'error';
+    const v = E.variants.find((x) => x.name === e.name);
+    if (!v) {
+      const m = E.methods.get(e.name);
+      if (m) {
+        this.err(`'${E.name}.${e.name}' is a method`, e.nameSpan, m.selfMode ? `call it on a value: value.${e.name}(...)` : `call it: ${E.name}.${e.name}(...)`);
+        return 'error';
+      }
+      const names = E.variants.map((x) => x.name);
+      const s = suggest(e.name, names);
+      this.err(`enum '${E.name}' has no variant '${e.name}'`, e.nameSpan, s ? `did you mean '${s}'?` : `its variants are: ${names.join(', ')}`);
+      return 'error';
+    }
+    if (v.fields.length) {
+      this.err(`${E.name}.${v.name} needs its fields`, e.span, `e.g. ${variantSketch(v, false, E.name)}`);
+      return 'error';
+    }
+    e.variant = { E, v };
+    return E;
   }
 
   /** f32x4(a, b, c, d) builds a vector from its lanes; f32x4(a) puts a in all of them. */
@@ -1209,7 +1339,7 @@ class Checker {
   }
 
   noMethod(S, e) {
-    if (S.fields.some((f) => f.name === e.name)) {
+    if (S.kind === 'struct' && S.fields.some((f) => f.name === e.name)) {
       this.err(`'${e.name}' is a field of ${S.name}, not a method`, e.nameSpan, `read it without parentheses: value.${e.name}`);
       return;
     }
@@ -1228,7 +1358,11 @@ class Checker {
     };
     if (r.kind === 'Ident' && !this.lookupLocal(r.name)) {
       const S = this.top.get(r.name);
-      if (S && S.kind === 'struct') {
+      if (S && S.kind === 'enum' && this.resolveEnum(S)) {
+        const v = S.variants.find((x) => x.name === e.name);
+        if (v) return this.variantCtor(e, S, v);
+      }
+      if (S && (S.kind === 'struct' || S.kind === 'enum')) {
         e.callee = `${S.name}.${e.name}`;
         const m = S.methods.get(e.name);
         if (!m) {
@@ -1252,7 +1386,7 @@ class Checker {
     }
     const t = this.expr(r);
     if (t === 'error') return bail();
-    if (!isStruct(t)) {
+    if (!isAggregate(t)) {
       this.err(`${t} values don't have methods`, e.nameSpan);
       return bail();
     }
@@ -1296,7 +1430,7 @@ class Checker {
       if (t === 'void') this.err(`can't print something that has no value`, a.span);
       else if (t !== 'error') {
         for (const lt of leafTypes(t)) this.fn.imports.add(printImport(lt));
-        if (isStruct(t) || isVector(t)) this.fn.imports.add('__print_s');
+        if (isAggregate(t) || isVector(t)) this.fn.imports.add('__print_s');
       }
     }
     if (e.args.length > 1) this.fn.imports.add('__print_s');
@@ -1328,8 +1462,8 @@ class Checker {
       this.err(`both values given to 'select' must have the same type, found ${a} and ${b}`, e.span);
       return 'error';
     }
-    if (isStruct(t)) {
-      this.err(`'select' works on single values, not structs`, e.span, 'use cond ? a : b instead');
+    if (isAggregate(t)) {
+      this.err(`'select' works on single values, not ${isEnum(t) ? 'enums' : 'structs'}`, e.span, 'use cond ? a : b instead');
       return 'error';
     }
     e.builtin = 'select';
@@ -1434,6 +1568,10 @@ class Checker {
         if (e.sym?.kind === 'const') e.constValue = e.sym.value;
         return;
       case 'Field': {
+        if (e.variant) {
+          e.constValue = enumValue(e.variant.E, e.variant.v, []);
+          return;
+        }
         const v = e.target.constValue;
         if (v !== undefined && e.lane !== undefined) {
           e.constValue = v[e.lane];
@@ -1441,7 +1579,7 @@ class Checker {
         }
         if (v === undefined || e.fieldIndex === undefined) return;
         const start = e.target.type.fieldLeaf[e.fieldIndex];
-        e.constValue = isStruct(e.type) ? v.slice(start, start + leafCount(e.type)) : v[start];
+        e.constValue = isAggregate(e.type) ? v.slice(start, start + leafCount(e.type)) : v[start];
         return;
       }
       case 'Unary': {
@@ -1458,7 +1596,7 @@ class Checker {
         const l = e.left.constValue;
         const r = e.right.constValue;
         if (l === undefined || r === undefined || e.opMethod) return;
-        if (isStruct(e.left.type) || isStruct(e.right.type)) {
+        if (isAggregate(e.left.type) || isAggregate(e.right.type)) {
           if (EQUALITY.has(e.op)) {
             const same = l.every((x, i) => (Array.isArray(x) ? x.every((y, j) => y === r[i][j]) : x === r[i]));
             e.constValue = e.op === '==' ? same : !same;
@@ -1489,6 +1627,10 @@ class Checker {
           e.constValue = v.map((x) => laneValue(e.type, castValue(x, laneType(e.expr.type), laneType(e.type))));
           return;
         }
+        if (isEnum(e.expr.type)) {
+          e.constValue = v[0]; // the tag
+          return;
+        }
         e.constValue = castValue(v, e.expr.type, e.type);
         return;
       }
@@ -1503,7 +1645,7 @@ class Checker {
         if (e.ctor) {
           const vals = e.args.map((a) => a.constValue);
           if (vals.some((v) => v === undefined)) return;
-          e.constValue = vals.flatMap((v, i) => (isStruct(e.ctor.fields[i].type) ? v : [v]));
+          e.constValue = vals.flatMap((v, i) => (isAggregate(e.ctor.fields[i].type) ? v : [v]));
           return;
         }
         if (e.builtin === 'len' && e.lenOf) {
@@ -1543,8 +1685,275 @@ class Checker {
         }
         return;
       }
+      case 'MethodCall': {
+        if (!e.variant) return;
+        const vals = e.args.map((a) => a.constValue);
+        if (vals.some((v) => v === undefined)) return;
+        e.constValue = enumValue(e.variant.E, e.variant.v, vals);
+        return;
+      }
     }
   }
+
+  // ------------------------------------------------------------------ match
+
+  /**
+   * Check a match statement (asExpr false) or expression. Every arm gets
+   * `cases`, the values it handles as [lo, hi] intervals (enum tags, ints, or
+   * 0 and 1 for bools), and `bindings`, the names its pattern binds with the
+   * scrutinee leaves each one reads. Arms must all be reachable, and together
+   * they must handle every value. Arms with a guard don't count towards that,
+   * since their guard may be false.
+   */
+  match(node, asExpr) {
+    if (!this.fn) {
+      this.err(`'match' can't be used in a constant expression`, node.span, 'compute the value inside a function instead');
+      return 'error';
+    }
+    const st = this.expr(node.scrutinee);
+    let space = null; // every value the scrutinee can have
+    if (isEnum(st)) space = [0, st.variants.length - 1];
+    else if (st === 'int') space = [INT_MIN, INT_MAX];
+    else if (st === 'bool') space = [0, 1];
+    else if (st !== 'error') {
+      let hint = 'match works on ints, bools and enums';
+      if (st === 'float') hint += '; for floats use if / else if with comparisons';
+      else if (isStruct(st)) hint += `; match one of its fields instead, like match ${describeTarget(node.scrutinee)}.${st.fields[0]?.name} { ... }`;
+      else if (st === 'str') hint = "strings can't be matched; compare characters with s[i] instead";
+      this.err(`can't match on ${article(st)}`, node.scrutinee.span, hint);
+    }
+    node.space = space;
+    let covered = [];
+    const types = [];
+    for (const arm of node.arms) {
+      this.scopes.push(new Map());
+      arm.cases = [];
+      arm.bindings = [];
+      if (space) for (const p of arm.patterns) this.pattern(p, st, arm, node);
+      else {
+        // The value has no usable type, but its arms' names still exist: no "unknown name" errors.
+        for (const p of arm.patterns) for (const a of p.args ?? []) if (a.kind === 'PBind') arm.bindings.push({ name: a.name, type: 'error', leaves: [], span: a.span });
+      }
+      if (arm.patterns.length > 1 && arm.bindings.length) {
+        this.err(`a pattern with '|' can't bind names`, arm.bindings[0].span, 'give each alternative its own arm, or use _ for the fields');
+        node.patternError = true;
+      }
+      for (const b of arm.bindings) b.sym = this.declareLocal(b.name, b.type, false, false);
+      arm.cases = mergeIntervals(arm.cases);
+      if (arm.guard) this.cond(arm.guard, 'match guard');
+      if (asExpr) types.push(this.expr(arm.body));
+      else if (arm.body.kind === 'Block') this.block(arm.body);
+      else this.stmt(arm.body);
+      this.scopes.pop();
+      if (!space || node.patternError) continue;
+      if (!subtract(arm.cases, covered).length) {
+        const all = !subtract([space], arm.cases).length;
+        const what = describeValues(arm.cases, st);
+        this.err(`this arm can never run: ${all ? 'every value' : listText(what)} ${all || what.length === 1 ? 'is' : 'are'} already handled above`, arm.span,
+          'remove it, or move it above the arm that handles the same values');
+      } else if (!arm.guard) {
+        covered = mergeIntervals([...covered, ...arm.cases]);
+      }
+    }
+    if (space && !node.patternError) {
+      const missing = subtract([space], covered);
+      if (missing.length) {
+        const guards = node.arms.some((a) => a.guard) ? ` (arms with an 'if' guard don't count, since the guard may be false)` : '';
+        if (isEnum(st)) {
+          const vs = missing.flatMap(([lo, hi]) => st.variants.slice(lo, hi + 1));
+          const add = vs.slice(0, 3).map((v) => `${variantSketch(v, true)} => ...`).join(', ');
+          this.err(`this match doesn't handle ${listText(vs.map((v) => `${st.name}.${v.name}`))}`, node.span,
+            `add ${add}${vs.length > 3 ? ', ...' : ''}, or _ => ... for everything else${guards}`);
+        } else if (st === 'bool') {
+          const what = describeValues(missing, st);
+          this.err(`this match doesn't handle ${listText(what)}`, node.span, `add ${what.map((w) => `${w} => ...`).join(', ')}${guards}`);
+        } else {
+          const what = describeValues(missing, st);
+          this.err(`this match doesn't handle every int: ${listText(what)} ${what.length === 1 ? 'is' : 'are'} missing`, node.span,
+            `add _ => ... for the rest${guards}`);
+        }
+      }
+    }
+    if (!asExpr) return 'void';
+    if (!node.arms.length || types.includes('error')) return 'error';
+    const empty = types.indexOf('void');
+    if (empty >= 0) {
+      this.err(`this arm has no value`, node.arms[empty].body.span, 'every arm of a match that gives a value must give one');
+      return 'error';
+    }
+    const t = types[0];
+    if (types.every((x) => x === t)) return t;
+    if (types.every((x) => x === 'int' || x === 'float') && node.arms.every((a, i) => types[i] === 'float' || this.coercible(a.body))) {
+      node.arms.forEach((a, i) => types[i] === 'int' && this.toFloat(a.body));
+      return 'float';
+    }
+    const i = types.findIndex((x) => x !== t);
+    const hint = (t === 'int' && types[i] === 'float') || (t === 'float' && types[i] === 'int') ? "convert with 'as float' or 'as int'" : undefined;
+    this.err(`the arms of this match give different types: ${t} and ${types[i]}`, node.arms[i].body.span, hint);
+    return 'error';
+  }
+
+  /** Check one pattern against the matched type `st`, adding to arm.cases and arm.bindings. */
+  pattern(p, st, arm, node) {
+    const fail = (msg, hint) => {
+      this.err(msg, p.span, hint);
+      node.patternError = true;
+    };
+    if (p.kind === 'PWild') {
+      arm.cases.push(node.space);
+      return;
+    }
+    if (isEnum(st)) {
+      const names = st.variants.map((x) => x.name);
+      if (p.kind !== 'PName' || p.path.length > 2) {
+        return fail(`this match is on ${st.name}, so its patterns are its variants`, `${st.name}'s variants are: ${names.join(', ')}; _ matches anything`);
+      }
+      if (p.path.length === 2 && p.path[0] !== st.name) return fail(`this match is on ${st.name}, not ${p.path[0]}`);
+      const name = p.path[p.path.length - 1];
+      const v = st.variants.find((x) => x.name === name);
+      if (!v) {
+        const s = suggest(name, names);
+        return fail(`${st.name} has no variant '${name}'`, s ? `did you mean '${s}'?` : `its variants are: ${names.join(', ')}; _ matches anything`);
+      }
+      arm.cases.push([v.tag, v.tag]);
+      if (p.args === null) return; // Circle: any fields
+      const n = v.fields.length;
+      if (!n) return fail(`${st.name}.${v.name} has no fields`, `write just ${v.name}`);
+      if (p.args.length > n || (!p.rest && p.args.length < n)) {
+        const shown = v.fields.map((f) => (f.unnamed ? f.type : f.name)).join(', ');
+        return fail(`${v.name} has ${n} field${n === 1 ? '' : 's'} (${shown}), but the pattern has ${p.args.length}`,
+          p.args.length < n ? `use .. to skip the rest: ${v.name}(${[...p.args.map((a) => a.name ?? '_'), '..'].join(', ')})` : undefined);
+      }
+      p.args.forEach((a, i) => {
+        if (a.kind !== 'PBind') return;
+        if (arm.bindings.some((b) => b.name === a.name)) {
+          this.err(`'${a.name}' is bound twice in this pattern`, a.span);
+          node.patternError = true;
+          return;
+        }
+        arm.bindings.push({ name: a.name, type: v.fields[i].type, leaves: v.fieldLeaves[i], span: a.span });
+      });
+      return;
+    }
+    if (p.kind === 'PName') {
+      const what = st === 'int' ? 'numbers like 1, ranges like 1..=5, or _' : 'true, false or _';
+      if (p.path.length > 1 || p.args) return fail(`this match is on ${article(st)}, not an enum`, `its patterns are ${what}`);
+      const sym = this.lookup(p.path[0]);
+      if (sym && sym.kind === 'const') {
+        this.resolveConst(sym);
+        if (sym.type === 'error') {
+          node.patternError = true;
+          return;
+        }
+        if (sym.type !== st) return fail(`'${sym.name}' is ${article(sym.type)}, but this match is on ${article(st)}`);
+        const v = +sym.value;
+        arm.cases.push([v, v]);
+        return;
+      }
+      // Any other name binds the whole value.
+      arm.cases.push(node.space);
+      arm.bindings.push({ name: p.path[0], type: st, leaves: [0], span: p.span });
+      return;
+    }
+    if (st === 'bool') {
+      if (p.kind !== 'PBool') return fail('this match is on a bool', 'its patterns are true, false or _');
+      arm.cases.push([+p.value, +p.value]);
+      return;
+    }
+    if (p.kind === 'PBool') return fail('this match is on an int, and true and false are bools', 'its patterns are numbers like 1, ranges like 1..=5, or _');
+    if (p.kind === 'PInt') {
+      arm.cases.push([p.value, p.value]);
+      return;
+    }
+    const lo = this.rangeBound(p.lo, node);
+    const hi = this.rangeBound(p.hi, node);
+    if (lo === null || hi === null) return;
+    const top = p.inclusive ? hi : hi - 1;
+    if (top < lo) return fail(`this range is empty`, p.inclusive ? 'a range goes from low to high' : "'..' leaves out its end; '..=' includes it");
+    arm.cases.push([lo, top]);
+  }
+
+  rangeBound(b, node) {
+    if (b.value !== undefined) return b.value;
+    const sym = this.lookup(b.name);
+    if (!sym || sym.kind !== 'const') {
+      this.err(sym ? `'${b.name}' isn't a constant, so it can't be the end of a range` : `unknown constant '${b.name}'`, b.span);
+      node.patternError = true;
+      return null;
+    }
+    this.resolveConst(sym);
+    if (sym.type !== 'int') {
+      if (sym.type !== 'error') this.err(`the ends of a range must be ints, but '${b.name}' is ${article(sym.type)}`, b.span);
+      node.patternError = true;
+      return null;
+    }
+    return sym.value;
+  }
+}
+
+/** The leaves of an enum value: its tag, then its fields' leaves in their slots, zeros elsewhere. */
+export function enumValue(E, v, vals) {
+  const leaves = E.leafTypes.map(zeroValue);
+  leaves[0] = v.tag;
+  v.fields.forEach((f, i) => {
+    const fv = isAggregate(f.type) ? vals[i] : [vals[i]];
+    v.fieldLeaves[i].forEach((leaf, k) => (leaves[leaf] = fv[k]));
+  });
+  return leaves;
+}
+
+/** How a variant is written: Circle(center, radius), or Circle(..) as a pattern. */
+function variantSketch(v, asPattern, enumName) {
+  const name = enumName ? `${enumName}.${v.name}` : v.name;
+  if (!v.fields.length) return name;
+  if (asPattern) return `${name}(..)`;
+  return `${name}(${v.fields.map((f) => (f.unnamed ? f.type : f.name)).join(', ')})`;
+}
+
+/** Sort and merge [lo, hi] intervals. */
+function mergeIntervals(list) {
+  const out = [];
+  for (const [lo, hi] of [...list].sort((a, b) => a[0] - b[0])) {
+    const last = out[out.length - 1];
+    if (last && lo <= last[1] + 1) last[1] = Math.max(last[1], hi);
+    else out.push([lo, hi]);
+  }
+  return out;
+}
+
+/** The parts of the intervals `a` that the merged intervals `b` don't cover. */
+function subtract(a, b) {
+  const out = [];
+  for (const [l, hi] of a) {
+    let lo = l;
+    for (const [blo, bhi] of b) {
+      if (bhi < lo || blo > hi) continue;
+      if (blo > lo) out.push([lo, blo - 1]);
+      lo = bhi + 1;
+      if (lo > hi) break;
+    }
+    if (lo <= hi) out.push([lo, hi]);
+  }
+  return out;
+}
+
+/** Intervals of values, in words: Circle, true, 3, 5..=9, ints below 0. */
+function describeValues(cases, st) {
+  if (isEnum(st)) return cases.flatMap(([lo, hi]) => st.variants.slice(lo, hi + 1).map((v) => v.name));
+  if (st === 'bool') return cases.flatMap(([lo, hi]) => ['false', 'true'].slice(lo, hi + 1));
+  return cases.map(([lo, hi]) => {
+    if (lo === hi) return `${lo}`;
+    if (lo === INT_MIN && hi === INT_MAX) return 'every int';
+    if (lo === INT_MIN) return `ints below ${hi + 1}`;
+    if (hi === INT_MAX) return `ints from ${lo} up`;
+    return `${lo}..=${hi}`;
+  });
+}
+
+/** "a", "a and b", "a, b and c", "a, b, c, d and 2 more" */
+function listText(items) {
+  const shown = items.length > 5 ? [...items.slice(0, 4), `${items.length - 4} more`] : items;
+  return shown.length === 1 ? shown[0] : `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
 }
 
 /** The host function that prints one leaf (for a vector: one lane). */
@@ -1559,7 +1968,7 @@ function article(t) {
 }
 
 function zeroValue(t) {
-  if (isStruct(t)) return t.leafTypes.map(zeroValue);
+  if (isAggregate(t)) return t.leafTypes.map(zeroValue);
   if (isVector(t)) return lanesOf(t, zeroValue(laneType(t)));
   return t === 'bool' ? false : t === 'str' ? '' : 0;
 }
@@ -1710,6 +2119,9 @@ export function returns(s) {
       return !!s.else && returns(s.then) && returns(s.else);
     case 'While':
       return s.cond.constValue === true && !hasBreak(s.body);
+    case 'Match':
+      // a match handles every value (the checker makes sure), so it returns if every arm does
+      return s.arms.length > 0 && s.arms.every((a) => returns(a.body));
   }
   return false;
 }
@@ -1722,6 +2134,8 @@ function hasBreak(s) {
       return s.body.some(hasBreak);
     case 'If':
       return hasBreak(s.then) || (!!s.else && hasBreak(s.else));
+    case 'Match':
+      return s.arms.some((a) => hasBreak(a.body));
   }
   return false; // breaks inside nested loops belong to those loops
 }

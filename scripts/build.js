@@ -21,6 +21,7 @@ const EXAMPLES = [
   ['fire', 'Fire'],
   ['life', 'Game of Life'],
   ['particles', 'Particle fountain'],
+  ['sand', 'Falling sand (enums)'],
   ['sequencer', 'Step sequencer (sound)'],
   ['synth', 'Synthesizer (audio(t))'],
   ['dodge', 'Stardust (a game, with sound)'],

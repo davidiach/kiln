@@ -108,6 +108,7 @@ export const OPS = {
   end: [0x0b],
   br: [0x0c, 'label'],
   br_if: [0x0d, 'label'],
+  br_table: [0x0e, 'labels'],
   return: [0x0f],
   call: [0x10, 'func'],
   drop: [0x1a],

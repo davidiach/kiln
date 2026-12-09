@@ -8,12 +8,13 @@ import { CompileError } from './errors.js';
 export const KEYWORDS = new Set([
   'fn', 'let', 'var', 'const', 'if', 'else', 'while', 'for', 'in',
   'break', 'continue', 'return', 'true', 'false', 'as', 'export', 'struct', 'impl',
+  'enum', 'match',
 ]);
 
 // Longest first, so that '>>>=' wins over '>>>' wins over '>>' wins over '>'.
 const PUNCT = [
   '>>>=', '>>>', '<<=', '>>=', '..=',
-  '..', '->', '&&', '||', '==', '!=', '<=', '>=', '<<', '>>',
+  '..', '->', '=>', '&&', '||', '==', '!=', '<=', '>=', '<<', '>>',
   '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=',
   '+', '-', '*', '/', '%', '&', '|', '^', '~', '!', '<', '>', '=',
   '(', ')', '{', '}', '[', ']', ',', ':', ';', '?', '.',

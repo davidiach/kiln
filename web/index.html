@@ -72,7 +72,7 @@ const N = 64;         // compile-time constant
 var grid: [int; N * N];   // arrays live at top level
 let pal = [0xff0000, 0x00ff00];
 let s = "text";       // strings: len(s), s[i] gives a byte</pre>
-        <p>Types: <code>int</code> (32-bit), <code>float</code> (64-bit), <code>bool</code>, <code>str</code>, and your own structs. Nothing converts silently: write <code>x as float</code>. Integer literals do adapt to floats, so <code>x * 2</code> works.</p>
+        <p>Types: <code>int</code> (32-bit), <code>float</code> (64-bit), <code>bool</code>, <code>str</code>, and your own structs and enums. Nothing converts silently: write <code>x as float</code>. Integer literals do adapt to floats, so <code>x * 2</code> works.</p>
         <h3>Structs</h3>
         <pre>struct Vec2 { x: float, y: float }
 struct Ball { pos: Vec2, vel: Vec2, color: int }
@@ -106,6 +106,26 @@ balls[0].vel.y -= 1.0;</pre>
 }
 z = z * z + c;   // + falls back to component-wise</pre>
         <p>Define <code>+ - * / % == != &lt; &lt;= &gt; &gt;=</code> in an <code>impl</code>, and unary <code>-</code> with just <code>self</code>. Overloads are picked by operand type, and the struct can be on either side. <code>!=</code> comes from <code>==</code>, and <code>&gt; &lt;= &gt;=</code> from <code>&lt;</code>. Anything you don't define keeps the built-in behavior, and compound assignment like <code>z *= w</code> uses your operator. Small operators and methods are inlined, so they cost about the same as writing the math out.</p>
+        <h3>Enums and match</h3>
+        <pre>enum Dir { Up, Down, Left, Right }
+enum Shape { Circle(center: Vec2, radius: float), Rect(min: Vec2, max: Vec2), Empty }
+
+var s = Shape.Circle(Vec2(0.0, 0.0), 2.0);   // a variant with fields
+if dir == Dir.Up { }                         // == and != compare variant and fields
+
+let area = match s {                         // a match gives a value...
+  Circle(_, r) =&gt; PI * r * r,                // _ skips a field
+  Rect(a, b) =&gt; (b.x - a.x) * (b.y - a.y),
+  Empty =&gt; 0.0,
+};
+match key {                                  // ...or runs statements
+  0 =&gt; reset();
+  1..=9 =&gt; pick(key);                        // ranges: 1..=9, 0..10
+  KEY_UP | KEY_DOWN =&gt; { move(key); }        // alternatives, constants
+  n if n &lt; 0 =&gt; return;                      // a name binds the value; if adds a guard
+  _ =&gt; {}                                    // anything else
+}</pre>
+        <p>A match works on enums, ints and bools. The checker makes sure it handles every value (arms with a guard don't count) and that no arm comes too late to ever run. <code>Circle(c, ..)</code> skips the remaining fields, and a bare <code>Circle</code> matches any circle. Enums can have methods, live in arrays, structs and globals, and print as <code>Shape.Circle(Vec2(0.0, 0.0), 2.0)</code>. An enum whose variants have no fields converts to its index with <code>as int</code>. A zeroed enum holds its first variant, with zero fields. Under the hood, a match without guards is one <code>br_table</code> jump, and the variants share the value's slots. The sand example's whole world is a match.</p>
         <h3>SIMD vectors</h3>
         <pre>let v = f32x4(1.0, 2.0, 3.0, 4.0);  // four 32-bit floats in one register
 let k = i32x4(7);                     // 7 in all four lanes
@@ -132,7 +152,8 @@ sound_at(t + 0.5, WAVE_TRIANGLE, note(60), note(60), 0.3, 0.5);</pre>
 while cond { break; continue; }
 for i in 0..10 { }    // 0 to 9
 for i in 1..=10 { }   // 1 to 10
-let m = a &gt; b ? a : b;</pre>
+let m = a &gt; b ? a : b;
+match n { 0 =&gt; a(); 1..=9 =&gt; b(); _ =&gt; {} }</pre>
         <h3>Operators</h3>
         <p><code>+ - * / %</code> · <code>== != &lt; &lt;= &gt; &gt;=</code> · <code>&amp;&amp; || !</code> · <code>&amp; | ^ ~ &lt;&lt; &gt;&gt; &gt;&gt;&gt;</code> · compound <code>+=</code> etc. Bitwise operators bind tighter than comparisons.</p>
         <h3>Built in</h3>
