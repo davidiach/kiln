@@ -3,8 +3,8 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import { compile, formatError, withSourceMapURL } from '../src/compiler.js';
-import { instantiate } from '../src/runtime.js';
+import { compile, formatError, withSourceMapURL, PRELUDE } from '../src/compiler.js';
+import { instantiate, takeProfile, profileLines } from '../src/runtime.js';
 import { encodePNG } from '../src/png.js';
 import { renderSounds, encodeWav } from '../src/synth.js';
 
@@ -19,14 +19,19 @@ usage:
                                          run headless and save the screen as PNG
   kiln audio <file.kiln> [-t secs] [-o out.wav]
                                          run headless and record the sound as WAV
+  kiln profile <file.kiln> [--frames N] [--top N]
+                                         count how often each line runs and show the hottest
 `;
+
+const count = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(Math.round(n)));
+const share = (x) => `${(100 * x).toFixed(1)}%`;
 
 function arg(args, flag, fallback) {
   const i = args.indexOf(flag);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : fallback;
 }
 
-function load(file) {
+function load(file, options = {}) {
   let source;
   try {
     source = readFileSync(file, 'utf8');
@@ -34,7 +39,8 @@ function load(file) {
     console.error(`kiln: can't read '${file}'`);
     process.exit(2);
   }
-  const result = compile(source, { filename: basename(file) });
+  const result = compile(source, { filename: basename(file), ...options });
+  result.source = source;
   if (!result.ok) {
     for (const e of result.errors) console.error(formatError(e, source, file) + '\n');
     console.error(`kiln: ${result.errors.length} error${result.errors.length === 1 ? '' : 's'}`);
@@ -49,7 +55,7 @@ async function main(argv) {
     process.stdout.write(USAGE);
     process.exit(cmd ? 0 : 2);
   }
-  const result = load(file);
+  const result = load(file, { profile: cmd === 'profile' });
   const stem = basename(file).replace(/\.kiln$/, '');
   try {
     switch (cmd) {
@@ -84,6 +90,32 @@ async function main(argv) {
         for (let i = 0; i <= frames; i++) inst.frame(i / 60);
         writeFileSync(out, encodePNG(inst.pixels(), inst.width, inst.height, scale));
         console.log(`wrote ${out} (t = ${secs}s)`);
+        break;
+      }
+      case 'profile': {
+        const frames = Number(arg(rest, '--frames', 60));
+        const top = Number(arg(rest, '--top', 20));
+        const inst = await instantiate(result, { print: () => {}, random: seeded(1234), sound: () => {} });
+        inst.main();
+        // A program with frame() is profiled per frame; one without, by what main() did.
+        const onlyMain = !inst.hasFrame || frames <= 0;
+        let counts = takeProfile(inst);
+        if (!onlyMain) {
+          for (let i = 0; i < frames; i++) inst.frame(i / 60);
+          counts = takeProfile(inst);
+        }
+        const p = profileLines(result.profile, counts, onlyMain ? 1 : frames);
+        console.log(onlyMain ? `${file}: main() ran about ${count(p.total)} wasm instructions` : `${file}: about ${count(p.total)} wasm instructions a frame, over ${frames} frames`);
+        if (!p.total) break;
+        console.log(`by function: ${p.fns.slice(0, 6).map((f) => `${f.fn} ${share(f.cost / p.total)}`).join(' · ')}\n`);
+        const lines = { user: result.source.split('\n'), prelude: PRELUDE.split('\n') };
+        console.log(`  share  ${'line'.padEnd(14)}${(onlyMain ? 'runs' : 'runs/frame').padStart(12)}  code`);
+        for (const l of p.lines.slice(0, top)) {
+          const where = l.origin === 'user' ? String(l.line) : `${l.fn} (prelude)`;
+          const runs = l.runs >= 100 ? Math.round(l.runs).toLocaleString('en-US') : String(Number(l.runs.toFixed(2)));
+          const code = (lines[l.origin]?.[l.line - 1] ?? '').trim();
+          console.log(`${share(l.cost / p.total).padStart(7)}  ${where.padEnd(14)}${runs.padStart(12)}  ${code.length > 70 ? code.slice(0, 69) + '…' : code}`);
+        }
         break;
       }
       case 'audio': {

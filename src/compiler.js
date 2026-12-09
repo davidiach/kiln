@@ -25,6 +25,9 @@ const now = () => (typeof performance !== 'undefined' ? performance.now() : Date
  * options.exportState: export the program's globals and describe its state in
  * the result's `state`, so a new version can take over a running one (see
  * transferState in runtime.js). The playground compiles this way.
+ * options.profile: count how many times each statement runs, in memory, and
+ * describe the counters in the result's `profile` (see takeProfile and
+ * profileLines in runtime.js). The playground's Profile tab uses it.
  *
  * The result's `sourceMap` maps every instruction back to its Kiln line; see
  * withSourceMapURL() to point a binary at it.

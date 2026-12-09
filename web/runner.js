@@ -9,7 +9,7 @@ const START_LIMIT_MS = 10000;
 const FRAME_LIMIT_MS = 3000;
 
 export class Runner {
-  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState, onSwap, onSnapshot }) {
+  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState, onSwap, onSnapshot, onProfile }) {
     this.audio = audio;
     this.canvas = canvas;
     this.width = width;
@@ -27,6 +27,11 @@ export class Runner {
     this.wantSnapshots = false;
     this.lastSnapshot = 0;
     this.pokes = [];
+    // The Profile tab: statement counts of a program compiled with
+    // { profile: true }, collected every half second while `wantProfile` is on.
+    this.onProfile = onProfile;
+    this.wantProfile = false;
+    this.lastProfile = 0;
     // `clicked` and `tapped` latch presses until a frame has seen them, so a
     // click or key tap shorter than one frame still reaches the program.
     this.input = { mouseX: width / 2, mouseY: height / 2, mouseDown: false, clicked: false, keys: new Set(), tapped: new Set() };
@@ -85,7 +90,7 @@ export class Runner {
     // The running binary carries its source map, so devtools can show and
     // step through the Kiln source; positions let runtime errors name a line.
     const binary = compiled.sourceMap ? withSourceMapURL(compiled.binary, sourceMapDataURL(compiled.sourceMap)) : compiled.binary;
-    return { binary, traps: compiled.traps, positions: compiled.positions, state: compiled.state, width: compiled.width, height: compiled.height };
+    return { binary, traps: compiled.traps, positions: compiled.positions, state: compiled.state, profile: compiled.profile, width: compiled.width, height: compiled.height };
   }
 
   /** Set a global (int, float or bool) of the running program before its next frame. */
@@ -162,6 +167,7 @@ export class Runner {
     this.busy = false;
     if (msg.lines?.length || msg.dropped) this.onPrint?.(msg.lines, msg.dropped);
     if (msg.state) this.onSnapshot?.(msg.state, msg.pokeErrors ?? []);
+    if (msg.profile) this.onProfile?.(msg.profile, this.program);
     if (msg.sounds?.length) {
       this.stats.sounds += msg.sounds.length;
       this.stats.maxSounds = Math.max(this.stats.maxSounds, msg.sounds.length);
@@ -239,7 +245,9 @@ export class Runner {
     if (this.worker && this.ready && (this.hasFrame || this.hasAudio) && !this.busy) {
       const peek = (this.wantSnapshots && now - this.lastSnapshot > 200) || this.pokes.length > 0;
       if (peek) this.lastSnapshot = now;
-      this.send({ type: 'frame', t: this.now(), input: this.inputMessage(), peek, pokes: this.pokes.splice(0) }, FRAME_LIMIT_MS);
+      const profile = this.wantProfile && now - this.lastProfile > 500;
+      if (profile) this.lastProfile = now;
+      this.send({ type: 'frame', t: this.now(), input: this.inputMessage(), peek, pokes: this.pokes.splice(0), profile }, FRAME_LIMIT_MS);
     }
   }
 

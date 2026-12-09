@@ -228,6 +228,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .gutter-inner { padding: 10px 8px 10px 0; }
 .gutter-inner div { height: var(--code-line); }
 .gutter-inner .bad { color: var(--err); font-weight: 600; box-shadow: inset 3px 0 var(--err); }
+.gutter-inner .hot { background: linear-gradient(to left, rgba(255, 98, 0, calc(0.1 + 0.55 * var(--heat))), rgba(255, 98, 0, calc(0.1 + 0.55 * var(--heat))) calc(100% * var(--heat)), transparent calc(100% * var(--heat))); color: var(--ink); }
 .code { position: relative; flex: 1; overflow: hidden; }
 .code pre, .code textarea {
   position: absolute;
@@ -390,6 +391,23 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .vars .val input { font: inherit; width: 100%; box-sizing: border-box; padding: 1px 4px; border: 1px solid var(--cobalt); border-radius: 4px; }
 .vars .ty { color: var(--muted); width: 9.5em; padding-left: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vars .changed { animation: changed 0.8s ease-out; }
+.profile { padding: 6px 12px 12px; font-size: 13px; }
+.prof-note { margin: 4px 0 4px; color: var(--muted); }
+.prof-fns { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; }
+.prof-fns b { color: var(--ink); font-weight: 600; }
+.prof-fns:empty { display: none; }
+.prof { border-collapse: collapse; width: 100%; table-layout: fixed; font: 12.5px/1.5 var(--mono); }
+.prof td { padding: 2px 0; vertical-align: top; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prof .share { width: 7.5em; padding-right: 10px; position: relative; }
+.prof .share i { position: absolute; left: 0; top: 4px; bottom: 4px; background: rgba(255, 98, 0, 0.28); border-radius: 2px; }
+.prof .share span { position: relative; padding-left: 4px; }
+.prof .ln { width: 6.5em; padding-right: 10px; text-align: right; color: var(--muted); }
+.prof .ln button { font: inherit; color: var(--cobalt); background: none; border: 0; padding: 0; cursor: pointer; }
+.prof .ln button:hover { text-decoration: underline; }
+.prof .src { color: var(--ink); }
+.prof .runs { width: 8em; text-align: right; color: var(--muted); padding-left: 10px; }
+.prof tr.prelude .src { color: var(--muted); }
+.prof tr.head td { color: var(--muted); font: 12px var(--sans); padding-bottom: 4px; }
 @keyframes changed { from { background: color-mix(in srgb, var(--ember) 18%, transparent); } to { background: transparent; } }
 
 .wat, .hex { margin: 0; padding: 10px 12px; font: 12px/1.6 var(--mono); white-space: pre; }

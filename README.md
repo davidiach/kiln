@@ -76,6 +76,7 @@ node bin/kiln.js wat examples/plasma.kiln         # print the generated WebAssem
 node bin/kiln.js build examples/fire.kiln         # write fire.wasm and its source map, fire.wasm.map
 node bin/kiln.js render examples/raymarch.kiln -t 3 -o shot.png   # headless screenshot
 node bin/kiln.js audio examples/sequencer.kiln -t 8 -o loop.wav    # headless audio recording
+node bin/kiln.js profile examples/sand.kiln      # the hottest lines over 60 frames
 ```
 
 ### Live edits keep their state
@@ -127,6 +128,45 @@ so programs with vector globals get two generated helpers that copy them through
 
 The test suite checks this in a strong way: every example is run for 20 frames, swapped into a fresh copy of itself, and
 run for 20 more, and its pixels must match a run that never swapped.
+
+### The Profile tab shows where the time goes
+
+Open the **Profile** tab and the playground compiles the program again with counters, then swaps that build in
+without restarting. The tab lists the hottest lines, how often each ran per frame and its share of the work, and
+tints them in the editor. Prelude lines are listed under their function's name. A program without `frame()` gets a
+profile of its `main()`: the hello example spends 93% of it in `fib`.
+
+It paid off right away. In the sand example, `rect` took 41% of every frame just to draw the 2×2 cells. Four stores
+straight into `screen` per cell made frames about 20% faster.
+
+![The Profile tab on the plasma example, with the hot lines tinted in the editor](docs/img/profile.jpg)
+
+`compile(src, { profile: true })` gives every statement a counter in linear memory, at an address a global holds:
+
+```wasm
+;; 24: s += sin(sqrt(cx * cx + cy * cy + 1.0) * 1.5 + t);
+;; profile: count a run of line 24
+global.get $__prof
+global.get $__prof
+i32.load offset=76
+i32.const 1
+i32.add
+i32.store offset=76
+```
+
+How things are counted:
+
+- A loop counts its setup once and its test and step every round.
+- An inlined call counts at the line of the function it came from.
+- Each arm of a `match` that gives a value counts on its own.
+
+Counts aren't time, so a line's share is an estimate: its own wasm instructions times its runs. That leaves out the
+statements nested in it and the functions it calls, which count on their own lines. A call into the host, such as
+`sin`, counts as one instruction. The counters slow a program down by anywhere from nothing to 60%, depending on how
+much each statement does, so they're only compiled in while the tab is open. `takeProfile(instance)` and
+`profileLines(...)` in [`src/runtime.js`](src/runtime.js) read them.
+
+The same report is on the command line: `kiln profile examples/sand.kiln` runs 60 frames and prints the hottest lines.
 
 ## A taste
 
@@ -682,7 +722,7 @@ source ──lex──▶ tokens ──parse──▶ AST ──check──▶ t
 | [`src/prelude.js`](src/prelude.js) | The standard library, in Kiln |
 | [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version |
 | [`src/sound.js`](src/sound.js), [`src/synth.js`](src/synth.js) | The sound spec, and an offline synth with a WAV encoder |
-| [`web/`](web) | The playground: editor, worker runner with a watchdog, live edits, audio, inspector tabs (console, state, WebAssembly, bytes), the guided tour |
+| [`web/`](web) | The playground: editor, worker runner with a watchdog, live edits, audio, inspector tabs (console, state, profile, WebAssembly, bytes), the guided tour |
 | [`scripts/build.js`](scripts/build.js) | A 40-line bundler, then inlines everything into one HTML file |
 
 A few details I enjoyed:
@@ -747,7 +787,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 233 tests: language semantics, structs, enums and match, slices, methods, operators, inlining, SIMD, locals, source maps, sound, live edits and the State tab, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 241 tests: language semantics, structs, enums and match, slices, methods, operators, inlining, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```

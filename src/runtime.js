@@ -516,6 +516,52 @@ export function transferState(from, to) {
   return report;
 }
 
+// ------------------------------------------------------------- profiling
+
+/**
+ * What a program compiled with { profile: true } counted since the last
+ * call, and resets the counters: how many times each statement ran (a loop
+ * counts each test of its condition), indexed like compiled.profile.sites.
+ */
+export function takeProfile(inst) {
+  const p = inst.compiled.profile;
+  if (!p) return null;
+  const counters = new Uint32Array(inst.exports.memory.buffer, p.addr, p.sites.length);
+  const counts = Float64Array.from(counters);
+  counters.fill(0);
+  return counts;
+}
+
+/**
+ * Counts summed up by line and by function, hottest first, divided by
+ * `frames`. A line's `runs` is the most any statement on it ran, and its
+ * `cost` estimates the wasm instructions it executed: each statement's own
+ * instructions (not those of statements nested in it, or of the functions
+ * it calls) times its runs. `total` is the cost of everything.
+ */
+export function profileLines(profile, counts, frames = 1) {
+  const lines = new Map();
+  const fns = new Map();
+  let total = 0;
+  profile.sites.forEach((s, i) => {
+    const n = counts[i] / frames;
+    if (!n) return;
+    const cost = n * s.size;
+    total += cost;
+    const key = `${s.origin}:${s.line}`;
+    let line = lines.get(key);
+    if (!line) lines.set(key, (line = { origin: s.origin, line: s.line, fn: s.fn, runs: 0, cost: 0 }));
+    line.runs = Math.max(line.runs, n);
+    line.cost += cost;
+    const fkey = `${s.origin}:${s.fn}`;
+    let fn = fns.get(fkey);
+    if (!fn) fns.set(fkey, (fn = { origin: s.origin, fn: s.fn, cost: 0 }));
+    fn.cost += cost;
+  });
+  const hottest = (a, b) => b.cost - a.cost;
+  return { lines: [...lines.values()].sort(hottest), fns: [...fns.values()].sort(hottest), total };
+}
+
 // ------------------------------------------------------------- inspecting state
 
 const typeName = (d) => (typeof d === 'string' ? d : d.slice ? `[${typeName(d.slice)}]` : d.struct ?? d.enum);

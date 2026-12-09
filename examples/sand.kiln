@@ -221,8 +221,17 @@ fn frame(t: float) {
     }
   }
 
+  // Each cell is 2 x 2 pixels, stored straight into the screen: rect() did
+  // this before, and the Profile tab showed it took 40% of every frame.
   for y in 0..H {
-    for x in 0..W { rect(x * 2, y * 2, 2, 2, color(world[y * W + x], x, y)); }
+    for x in 0..W {
+      let c = color(world[y * W + x], x, y);
+      let at = y * 2 * WIDTH + x * 2;
+      screen[at] = c;
+      screen[at + 1] = c;
+      screen[at + WIDTH] = c;
+      screen[at + WIDTH + 1] = c;
+    }
   }
   rect(0, TOOLBAR, WIDTH, HEIGHT - TOOLBAR, rgb(20, 22, 34));
   for k in 0..6 {

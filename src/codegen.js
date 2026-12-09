@@ -152,11 +152,14 @@ function describeType(t, memo) {
 
 const range = (start, n) => Array.from({ length: n }, (_, i) => start + i);
 
+
 class Generator {
   constructor(ck, sources, options = {}) {
     this.ck = ck;
     this.inline = options.inline !== false;
     this.exportState = !!options.exportState;
+    this.profile = !!options.profile;
+    this.profileSites = [];
     this.sources = Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, v.split('\n')]));
     this.sourceText = sources;
     this.fileNames = { user: options.filename ?? 'program.kiln', prelude: 'prelude.kiln' };
@@ -206,6 +209,11 @@ class Generator {
       g.index = globalLeaves;
       globalLeaves += leafTypes(g.type).length;
     }
+
+    // With options.profile, statements count their runs in memory, at an
+    // address only known once every string literal has a place: a global
+    // holds it.
+    if (this.profile) this.profileGlobal = { index: globalLeaves, name: '__prof' };
 
     // ---- linear memory layout
     // Bytes 0..7 stay zero: read as a string, address 0 is [len = 0], so every
@@ -257,6 +265,7 @@ class Generator {
       this.strings = before.strings;
       this.types.length = before.types;
       this.typeKeys = before.typeKeys;
+      this.profileSites = [];
       bodies = this.generateBodies();
     }
 
@@ -272,6 +281,14 @@ class Generator {
           value: this.leafValue(t, isAggregate(g.type) ? g.value[i] : g.value),
         });
       });
+    }
+
+    let profile = null;
+    if (this.profile) {
+      const addr = align(this.dataEnd, 8);
+      this.dataEnd = addr + 4 * this.profileSites.length;
+      allGlobals.push({ name: '__prof', type: 'int', mutable: false, value: addr });
+      profile = { addr, sites: this.profileSites.map(({ origin, line, fn, size, loop }) => ({ origin, line, fn, size, loop })) };
     }
 
     const exports = [{ name: 'memory', kind: 2, index: 0 }];
@@ -393,6 +410,7 @@ class Generator {
       sourceMap: this.sourceMap(positions),
       traps: this.traps,
       state,
+      profile,
       hasScreen: !!screen,
       stats: {
         bytes: binary.length,
@@ -659,6 +677,9 @@ class FnGen {
     // an inlined call, the inlined function's return statement).
     this.pos = [];
     this.span = null;
+    // With options.profile: the statement whose instructions are being
+    // emitted, which counts them (see count()).
+    this.site = null;
   }
 
   generate() {
@@ -716,6 +737,7 @@ class FnGen {
       return;
     }
     if (this.span && this.span !== this.pos[this.pos.length - 1]?.[1]) this.pos.push([this.code.length, this.span]);
+    if (this.site) this.site.size++;
     this.prev = { name, arg: args[0], pos: this.code.length, line: this.lines.length };
     if (name === 'call' && !this.gen.imports.includes(args[0])) {
       // Calls are only ever emitted to functions that are in the module.
@@ -902,22 +924,28 @@ class FnGen {
   trapBounds(info, a, b, len) {
     const owner = this.inlineStack[this.inlineStack.length - 1] ?? this.sym;
     const site = this.gen.trapSite({ ...info, origin: owner.origin, fn: owner.name });
+    const counting = this.site;
+    this.site = null; // runs at most once, so it costs nothing
     this.emit('i32.const', site);
     this.emit('local.get', a);
     this.emit('local.get', b);
     this.emit('local.get', len);
     this.callImport('__trap_bounds');
     this.emit('unreachable');
+    this.site = counting;
   }
 
   trap(info, valueLocal) {
     const owner = this.inlineStack[this.inlineStack.length - 1] ?? this.sym;
     const site = this.gen.trapSite({ ...info, origin: owner.origin, fn: owner.name });
+    const counting = this.site;
+    this.site = null; // runs at most once, so it costs nothing
     this.emit('i32.const', site);
     if (valueLocal === undefined) this.emit('i32.const', 0);
     else this.emit('local.get', valueLocal);
     this.callImport('__trap');
     this.emit('unreachable');
+    this.site = counting;
   }
 
   load(type, offset) {
@@ -1166,16 +1194,58 @@ class FnGen {
     // Instructions belong to the innermost statement; after a nested one,
     // the rest of this statement's code (a loop's increment) is this one's.
     const outer = this.span;
-    if (s.kind !== 'Block') this.span = { origin: this.sym.origin, line: s.span.line, col: s.span.col, fn: this.sym.name };
+    const outerSite = this.site;
+    if (s.kind !== 'Block') {
+      this.span = { origin: this.sym.origin, line: s.span.line, col: s.span.col, fn: this.sym.name };
+      if (this.gen.profile) this.site = this.newSite(this.span);
+    }
     try {
       this.stmtCode(s);
     } finally {
       this.span = outer;
+      this.site = outerSite;
     }
+  }
+
+  /** A place to count the runs of a statement, for options.profile. */
+  newSite(span, loop = false) {
+    const site = { index: this.gen.profileSites.length, origin: span.origin, line: span.line, fn: span.fn, size: 0, loop };
+    this.gen.profileSites.push(site);
+    return site;
+  }
+
+  /**
+   * Inside a loop, its test and step get a counter of their own, so the code
+   * that sets the loop up isn't counted once per round. Call right after
+   * opening the wasm loop.
+   */
+  loopSite() {
+    if (!this.site) return;
+    this.site = this.newSite(this.span, true);
+    this.count(this.site);
+  }
+
+  /**
+   * One more run of a statement: add 1 to its counter. These instructions
+   * are the profiler's, so the statement's size doesn't include them.
+   */
+  count(site) {
+    const g = this.gen.profileGlobal;
+    const saved = this.site;
+    this.site = null;
+    this.comment(`profile: count a run of line ${site.line}`);
+    this.emit('global.get', g);
+    this.emit('global.get', g);
+    this.emit('i32.load', 2, 4 * site.index);
+    this.emit('i32.const', 1);
+    this.emit('i32.add');
+    this.emit('i32.store', 2, 4 * site.index);
+    this.site = saved;
   }
 
   stmtCode(s) {
     if (s.kind !== 'Block') this.lineComment(s.span);
+    if (this.site && s.kind !== 'Block') this.count(this.site);
     switch (s.kind) {
       case 'Let': {
         const type = s.sym.type;
@@ -1211,6 +1281,7 @@ class FnGen {
         const cont = {};
         this.open('block', VOID_BLOCK, brk);
         this.open('loop', VOID_BLOCK, cont);
+        this.loopSite();
         if (s.cond.constValue !== true) {
           this.expr(s.cond);
           this.emit('i32.eqz');
@@ -1241,6 +1312,7 @@ class FnGen {
         const cont = {};
         this.open('block', VOID_BLOCK, brk);
         this.open('loop', VOID_BLOCK, top);
+        this.loopSite();
         this.emit('local.get', i);
         if (endConst === undefined) this.emit('local.get', end);
         else this.emit('i32.const', endConst);
@@ -1287,6 +1359,7 @@ class FnGen {
         const cont = {};
         this.open('block', VOID_BLOCK, brk);
         this.open('loop', VOID_BLOCK, top);
+        this.loopSite();
         this.emit('local.get', i);
         if (arr) this.emit('i32.const', arr.size);
         else this.emit('local.get', len);
@@ -1415,9 +1488,19 @@ class FnGen {
 
   armBody(arm, node) {
     this.lineComment(arm.span);
-    if (!node.isStmt) this.expr(arm.body);
-    else if (arm.body.kind === 'Block') this.block(arm.body);
-    else this.stmt(arm.body);
+    if (node.isStmt) {
+      if (arm.body.kind === 'Block') this.block(arm.body);
+      else this.stmt(arm.body);
+      return;
+    }
+    // In a match that gives a value, each arm counts its own runs.
+    const outerSite = this.site;
+    if (this.site) {
+      this.site = this.newSite({ ...this.span, line: arm.span.line });
+      this.count(this.site);
+    }
+    this.expr(arm.body);
+    this.site = outerSite;
   }
 
   /**
@@ -1926,9 +2009,15 @@ class FnGen {
       // Inlined code keeps its own position, so a debugger steps into it.
       const ret = sym.decl.body.body[0];
       const outer = this.span;
+      const outerSite = this.site;
       this.span = { origin: sym.origin, line: ret.span.line, col: ret.span.col, fn: sym.name };
+      if (this.gen.profile) {
+        this.site = this.newSite(this.span);
+        this.count(this.site);
+      }
       this.expr(ret.value);
       this.span = outer;
+      this.site = outerSite;
       this.inlineStack.pop();
       this.inlineMap = saved;
     } else {

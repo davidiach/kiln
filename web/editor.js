@@ -18,6 +18,7 @@ export function createEditor(root, { onChange, onRun }) {
   let marks = [];
   let errorLines = new Set();
   let lineCount = 0;
+  let heat = null; // line -> 0..1, from the Profile tab
 
   function render() {
     code.innerHTML = highlightKiln(ta.value, marks) + '\n';
@@ -27,8 +28,24 @@ export function createEditor(root, { onChange, onRun }) {
       let html = '';
       for (let i = 1; i <= n; i++) html += `<div${errorLines.has(i) ? ' class="bad"' : ''}>${i}</div>`;
       gutter.innerHTML = html;
+      paintHeat();
     }
     sync();
+  }
+
+  /** Tint the line numbers of hot lines. */
+  function paintHeat() {
+    const rows = gutter.children;
+    for (let i = 0; i < rows.length; i++) {
+      const h = heat?.get(i + 1);
+      if (h) {
+        rows[i].classList.add('hot');
+        rows[i].style.setProperty('--heat', h.toFixed(3));
+      } else if (rows[i].classList.contains('hot')) {
+        rows[i].classList.remove('hot');
+        rows[i].style.removeProperty('--heat');
+      }
+    }
   }
 
   function sync() {
@@ -123,6 +140,11 @@ export function createEditor(root, { onChange, onRun }) {
       marks = [];
       errorLines = new Set();
       render();
+    },
+    /** heat: Map of line -> 0..1, or null to clear it. */
+    setHeat(h) {
+      heat = h;
+      paintHeat();
     },
     /** errors: [{ start, end, line }] */
     setErrors(errors) {

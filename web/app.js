@@ -1,6 +1,7 @@
 // The Kiln playground: editor + live compiler + runner + inspector tabs.
 
-import { compile } from '../src/compiler.js';
+import { compile, PRELUDE } from '../src/compiler.js';
+import { profileLines } from '../src/runtime.js';
 import { createEditor } from './editor.js';
 import { Runner } from './runner.js';
 import { AudioEngine } from './audio.js';
@@ -40,6 +41,8 @@ let compileTimer = 0;
 let activeTab = 'console';
 let rendered = { wat: null, bytes: null };
 let runtimeError = null;
+let profileShown = null; // the Profile tab's numbers: { p: profileLines(...), main, frames }
+let quietSwap = false; // the next swap only adds or removes the profiler's counters
 
 const editor = createEditor($('#editor'), { onChange: onEdit, onRun: () => run(true) });
 const audio = new AudioEngine({ muted: store.get('kiln.muted') === '1', onChange: showSound });
@@ -54,6 +57,7 @@ const runner = new Runner({
   onState: showState,
   onSwap: showSwap,
   onSnapshot: showSnapshot,
+  onProfile: showProfile,
 });
 
 $('#keep').checked = store.get('kiln.keep') !== '0';
@@ -132,6 +136,7 @@ function onEdit(value) {
   clearTimeout(compileTimer);
   compileTimer = setTimeout(() => {
     const r = doCompile();
+    quietSwap = false;
     if (r.ok && $('#live').checked && !(keepState() && runner.swap(r))) start(r, false);
   }, 250);
 }
@@ -147,7 +152,8 @@ function doCompile() {
   try {
     // The name shows up in the source map, i.e. in the browser's devtools.
     // exportState: live edits can hand the program's state to the new version.
-    r = compile(src, { filename: $('#filename').textContent || 'program.kiln', exportState: true });
+    // profile: while the Profile tab is open, statements count their runs.
+    r = compile(src, { filename: $('#filename').textContent || 'program.kiln', exportState: true, profile: activeTab === 'profile' });
   } catch (e) {
     r = { ok: false, errors: [{ message: `internal compiler error: ${e.message}`, span: { line: 1, col: 1, start: 0, end: 0 } }] };
     console.error(e);
@@ -186,6 +192,8 @@ function start(r, resetTime) {
   snapshot = null;
   shownValues.clear();
   if (activeTab === 'state') renderState();
+  profileShown = null;
+  if (activeTab === 'profile') renderProfile();
   clearTimeout(swapTimer);
   $('#swapnote').classList.remove('show');
   $('#swapnote').textContent = '';
@@ -238,6 +246,10 @@ let swapTimer = 0;
 
 /** After a live edit took over the program's state: say what carried over. */
 function showSwap({ kept, partly, reset, added }) {
+  if (quietSwap) {
+    quietSwap = false; // the Profile tab swapping builds: nothing to report
+    return;
+  }
   const el = $('#swapnote');
   const names = (l) => (l.length > 3 ? `${l.slice(0, 3).join(', ')} +${l.length - 3}` : l.join(', '));
   const parts = [];
@@ -369,9 +381,12 @@ window.__kiln = { audio, runner };
 document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => selectTab(b.dataset.tab)));
 
 function selectTab(name) {
+  const wasProfiling = activeTab === 'profile';
   activeTab = name;
   runner.wantSnapshots = name === 'state';
+  runner.wantProfile = name === 'profile';
   if (name === 'state') renderState();
+  if ((name === 'profile') !== wasProfiling) reprofile();
   tour?.noteTab(name);
   document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
   document.querySelectorAll('.tab').forEach((t) => (t.hidden = t.id !== `tab-${name}`));
@@ -388,6 +403,82 @@ function refreshTab() {
     rendered.bytes = lastGood;
     renderBytes(lastGood);
   }
+}
+
+// ------------------------------------------------------------- profile tab
+
+/**
+ * Opening or leaving the Profile tab compiles the program again, with or
+ * without counters, and swaps it in: the program carries on where it was.
+ * A program that already finished runs again, to profile its main().
+ */
+function reprofile() {
+  if (activeTab !== 'profile') {
+    profileShown = null;
+    editor.setHeat(null);
+  } else {
+    renderProfile();
+  }
+  if (!lastResult?.ok) return;
+  const r = doCompile();
+  if (!r.ok) return;
+  if (runner.state === 'running') {
+    quietSwap = true;
+    if (!runner.swap(r)) start(r, false);
+  } else if (runner.state === 'done' && activeTab === 'profile') {
+    start(r, true);
+  }
+}
+
+function showProfile(data, program) {
+  if (activeTab !== 'profile' || !program?.profile) return;
+  profileShown = { p: profileLines(program.profile, data.counts, data.frames), main: !!data.main, frames: data.frames };
+  renderProfile();
+}
+
+const fmtCount = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}K` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(Math.round(n)));
+const fmtRuns = (n) => (n >= 100 ? Math.round(n).toLocaleString('en-US') : String(Number(n.toFixed(n >= 10 ? 1 : 2))));
+const pct = (x) => `${(100 * x).toFixed(x >= 0.1 ? 0 : 1)}%`;
+
+function renderProfile() {
+  const note = $('#tab-profile .prof-note');
+  const fns = $('#tab-profile .prof-fns');
+  const body = $('#tab-profile tbody');
+  if (!profileShown) {
+    note.textContent = runner.state === 'running' || runner.state === 'starting' ? 'Counting…' : 'Run a program to see which lines take its time.';
+    fns.innerHTML = '';
+    body.innerHTML = '';
+    editor.setHeat(null);
+    return;
+  }
+  const { p, main, frames } = profileShown;
+  if (!p.total) {
+    note.textContent = main ? 'main() ran no statements.' : 'Nothing ran in the last frames.';
+    fns.innerHTML = '';
+    body.innerHTML = '';
+    editor.setHeat(null);
+    return;
+  }
+  note.textContent = main
+    ? `main() ran about ${fmtCount(p.total)} wasm instructions. The hot lines are tinted in the editor.`
+    : `About ${fmtCount(p.total)} wasm instructions a frame, over the last ${frames} frames. The hot lines are tinted in the editor.`;
+  fns.innerHTML = 'By function: ' + p.fns.slice(0, 6).map((f) => `<b>${escapeHtml(f.fn)}</b> ${pct(f.cost / p.total)}`).join(' · ');
+  const top = p.lines.slice(0, 40);
+  const max = top[0].cost || 1;
+  const source = { user: editor.value.split('\n'), prelude: PRELUDE.split('\n') };
+  body.innerHTML =
+    `<tr class="head"><td class="share">share</td><td class="ln">line</td><td class="src">code</td><td class="runs">${main ? 'runs' : 'runs/frame'}</td></tr>` +
+    top
+      .map((l) => {
+        const text = source[l.origin]?.[l.line - 1]?.trim() ?? '';
+        const ln = l.origin === 'user' ? `<button data-line="${l.line}" title="Go to line ${l.line}">${l.line}</button>` : `<span title="${escapeHtml(l.fn)}, line ${l.line} of the prelude">${escapeHtml(l.fn)}</span>`;
+        return `<tr class="${l.origin}"><td class="share"><i style="width:${((100 * l.cost) / max).toFixed(1)}%"></i><span>${pct(l.cost / p.total)}</span></td><td class="ln">${ln}</td><td class="src" title="${escapeHtml(text)}">${escapeHtml(text)}</td><td class="runs">${fmtRuns(l.runs)}</td></tr>`;
+      })
+      .join('');
+  body.querySelectorAll('button[data-line]').forEach((b) => b.addEventListener('click', () => editor.goTo(+b.dataset.line)));
+  const user = p.lines.filter((l) => l.origin === 'user' && l.cost / p.total >= 0.002);
+  const umax = user[0]?.cost || 1;
+  editor.setHeat(new Map(user.map((l) => [l.line, Math.sqrt(l.cost / umax)])));
 }
 
 // ------------------------------------------------------------- state tab

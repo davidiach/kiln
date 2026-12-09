@@ -57,6 +57,7 @@
     <div class="tabs" role="tablist">
       <button role="tab" data-tab="console" aria-selected="true">Console</button>
       <button role="tab" data-tab="state" aria-selected="false">State</button>
+      <button role="tab" data-tab="profile" aria-selected="false">Profile</button>
       <button role="tab" data-tab="wat" aria-selected="false">WebAssembly</button>
       <button role="tab" data-tab="bytes" aria-selected="false">Bytes</button>
       <button role="tab" data-tab="ref" aria-selected="false">Reference</button>
@@ -64,6 +65,7 @@
     <div class="tab-body">
       <div id="tab-console" class="tab console" role="tabpanel"></div>
       <div id="tab-state" class="tab state" role="tabpanel" hidden><p class="state-note"></p><table class="vars"><tbody></tbody></table><p class="state-error" role="alert"></p></div>
+      <div id="tab-profile" class="tab profile" role="tabpanel" hidden><p class="prof-note"></p><p class="prof-fns"></p><table class="prof"><tbody></tbody></table></div>
       <div id="tab-wat" class="tab" role="tabpanel" hidden><pre class="wat"></pre></div>
       <div id="tab-bytes" class="tab" role="tabpanel" hidden><div class="legend"></div><pre class="hex"></pre></div>
       <div id="tab-ref" class="tab ref" role="tabpanel" hidden>
