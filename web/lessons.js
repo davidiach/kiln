@@ -487,6 +487,55 @@ fn frame(t: float) {
     },
   },
   {
+    id: 'fnvalues',
+    title: 'Functions as values',
+    body: `<p>A function is a value too. Write its name without calling it, like <code>wave</code>, and you can store it in a variable, keep it in an array, or pass it to another function. Its type is its signature: <code>wave</code> is a <code>fn(float) -&gt; float</code>.</p>
+<p><code>plot</code> takes any such function as <code>f</code> and calls it once per column, so it can draw any curve you give it.</p>`,
+    task: `Write a function of your own that takes a <code>float</code> and returns one (try <code>x * x - 0.5</code>), and plot it in orange (<code>0xff9900</code>).`,
+    code: `fn wave(x: float) -> float { return 0.3 * sin(x * 12.0); }
+fn ramp(x: float) -> float { return x - 0.5; }
+
+// Draws y = f(x) for x from 0 to 1, across the screen.
+fn plot(f: fn(float) -> float, color: int) {
+  for px in 0..WIDTH {
+    let y = f(px as float / WIDTH as float);
+    rect(px, 120 - (y * 200.0) as int, 2, 2, color);
+  }
+}
+
+fn frame(t: float) {
+  clear(0x101820);
+  plot(wave, 0x4da6ff);
+  plot(ramp, 0x7ee787);
+}
+`,
+    solution: `fn wave(x: float) -> float { return 0.3 * sin(x * 12.0); }
+fn ramp(x: float) -> float { return x - 0.5; }
+fn bowl(x: float) -> float { return x * x - 0.5; }
+
+// Draws y = f(x) for x from 0 to 1, across the screen.
+fn plot(f: fn(float) -> float, color: int) {
+  for px in 0..WIDTH {
+    let y = f(px as float / WIDTH as float);
+    rect(px, 120 - (y * 200.0) as int, 2, 2, color);
+  }
+}
+
+fn frame(t: float) {
+  clear(0x101820);
+  plot(wave, 0x4da6ff);
+  plot(ramp, 0x7ee787);
+  plot(bowl, 0xff9900);
+}
+`,
+    // a curve: orange in many columns, not one blob
+    check: (c) => {
+      let cols = 0;
+      for (let x = 0; x < 320; x += 8) if (c.screen.count(isOrange, x, 0, x + 1, 240) > 0) cols++;
+      return cols >= 20;
+    },
+  },
+  {
     id: 'sound',
     title: 'Sound',
     body: `<p><code>sound(wave, from_hz, to_hz, seconds, volume)</code> plays a sound whose pitch slides from the first frequency to the second. <code>note(60)</code> gives middle C in Hz, and each step up is a semitone.</p>

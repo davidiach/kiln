@@ -96,6 +96,15 @@ const ALTERNATIVES = {
     LESSONS.find((l) => l.id === 'slices').code.replace('  chart(scores, 20, 0x4da6ff);\n', '  chart(scores, 20, 0x4da6ff);\n  chart(scores[4..=7], 180, 0xffa500);\n'),
     LESSONS.find((l) => l.id === 'slices').code.replace('  chart(scores, 20, 0x4da6ff);\n', '  chart(scores[..4], 20, 0x4da6ff);\n  chart(scores[len(scores) - 4..len(scores)], 180, 0xff8800);\n'),
   ],
+  fnvalues: [
+    // a function stored in a variable first, and a curve that leaves the screen in places
+    LESSONS.find((l) => l.id === 'fnvalues').code.replace(
+      '  plot(ramp, 0x7ee787);\n',
+      '  plot(ramp, 0x7ee787);\n  let mine = spike;\n  plot(mine, 0xffa500);\n',
+    ) + 'fn spike(x: float) -> float { return 1.0 / (x * 8.0 + 0.5) - 0.4; }\n',
+    // an existing function, plotted again in orange
+    LESSONS.find((l) => l.id === 'fnvalues').code.replace('  plot(ramp, 0x7ee787);\n', '  plot(ramp, 0x7ee787);\n  plot(wave, 0xff9900);\n'),
+  ],
   enums: [
     LESSONS.find((l) => l.id === 'enums').code.replace(
       '    Red => 0xff3030,\n    _ => 0x505050,',
