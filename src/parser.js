@@ -480,10 +480,26 @@ class Parser {
       return { kind: 'While', cond, body, span: t };
     }
     if (this.is('for')) return this.forStmt();
+    // outer: for y in 0..H { ... break outer; ... }
+    if (t.kind === 'ident' && this.peek(1).kind === 'punct' && this.peek(1).text === ':') {
+      const after = this.peek(2);
+      if (after.kind === 'keyword' && (after.text === 'for' || after.text === 'while')) {
+        this.next();
+        this.next();
+        const loop = this.statement();
+        loop.label = t.text;
+        loop.labelSpan = t;
+        return loop;
+      }
+      if (after.text === '{' || (after.kind === 'keyword' && ['if', 'match'].includes(after.text))) {
+        throw this.error(`only loops can have a label, like ${t.text}: for i in 0..n { ... }`, t);
+      }
+    }
     if (this.is('break') || this.is('continue')) {
       this.next();
-      this.expect(';', `after '${t.text}'`);
-      return { kind: t.text === 'break' ? 'Break' : 'Continue', span: t };
+      const label = this.peek().kind === 'ident' ? this.next() : null;
+      this.expect(';', `after '${t.text}${label ? ' ' + label.text : ''}'`);
+      return { kind: t.text === 'break' ? 'Break' : 'Continue', span: t, label: label?.text ?? null, labelSpan: label };
     }
     if (this.is('return')) {
       this.next();
@@ -588,8 +604,9 @@ class Parser {
     }
     if (this.is('break') || this.is('continue')) {
       this.next();
-      end(`'${t.text}'`);
-      return { kind: t.text === 'break' ? 'Break' : 'Continue', span: t };
+      const label = this.peek().kind === 'ident' ? this.next() : null;
+      end(`'${t.text}${label ? ' ' + label.text : ''}'`);
+      return { kind: t.text === 'break' ? 'Break' : 'Continue', span: t, label: label?.text ?? null, labelSpan: label };
     }
     if (this.is('return')) {
       this.next();

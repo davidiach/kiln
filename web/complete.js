@@ -128,8 +128,19 @@ export function completions(source, caret, info, { manual = false } = {}) {
     while (before > 0 && /\s/.test(source[before - 1])) before--;
     let w = before;
     while (w > 0 && WORD.test(source[w - 1])) w--;
-    if (DECLARES.has(source.slice(w, before)) && before < from) return null;
+    const prev = before < from ? source.slice(w, before) : '';
+    if (DECLARES.has(prev)) return null;
     const q = old(from);
+    if (prev === 'break' || prev === 'continue') {
+      // the labels of the loops above in this function, nearest first
+      const start = Math.max(0, source.lastIndexOf('fn ', from));
+      const labels = [...source.slice(start, from).matchAll(/\b([A-Za-z_]\w*)\s*:\s*(for|while)\b/g)].map((m) => [m[1], m[2]]).reverse();
+      items = [];
+      for (const [label, kind] of labels) {
+        if (!items.some((it) => it.label === label)) items.push({ label, detail: `label: a ${kind} loop`, kind: 'local' });
+      }
+      return finish(items);
+    }
     const seen = new Set();
     items = [];
     // the nearest declaration of a name hides the others
@@ -146,23 +157,28 @@ export function completions(source, caret, info, { manual = false } = {}) {
     for (const k of KEYWORDS) if (!seen.has(k)) items.push({ label: k, detail: 'keyword', kind: 'keyword' });
   }
 
-  // names that start with what's typed, then ones with a part that does (push_|front for 'fr')
-  const lower = word.toLowerCase();
-  const rank = (label) => {
-    if (label.startsWith(word)) return 0;
-    const l = label.toLowerCase();
-    if (l.startsWith(lower)) return 1;
-    if (lower && l.split('_').slice(1).some((part) => part.startsWith(lower))) return 2;
-    return -1;
-  };
-  // a word that's already a name is done: Enter after it is a new line, not a longer name
-  if (word && items.some((it) => it.label === word)) return null;
-  items = items
-    .map((it, i) => ({ it, r: rank(it.label), i }))
-    .filter((x) => x.r >= 0 && x.it.label !== word)
-    .sort((x, y) => x.r - y.r || ORDER[x.it.kind] - ORDER[y.it.kind] || (x.it.kind === 'local' || x.it.kind === 'member' ? x.i - y.i : x.it.label.localeCompare(y.it.label)))
-    .map((x) => x.it);
-  return items.length ? { from, to: caret, items } : null;
+  return finish(items);
+
+  /** The items that fit what's typed, best first. */
+  function finish(items) {
+    // names that start with what's typed, then ones with a part that does (push_|front for 'fr')
+    const lower = word.toLowerCase();
+    const rank = (label) => {
+      if (label.startsWith(word)) return 0;
+      const l = label.toLowerCase();
+      if (l.startsWith(lower)) return 1;
+      if (lower && l.split('_').slice(1).some((part) => part.startsWith(lower))) return 2;
+      return -1;
+    };
+    // a word that's already a name is done: Enter after it is a new line, not a longer name
+    if (word && items.some((it) => it.label === word)) return null;
+    items = items
+      .map((it, i) => ({ it, r: rank(it.label), i }))
+      .filter((x) => x.r >= 0 && x.it.label !== word)
+      .sort((x, y) => x.r - y.r || ORDER[x.it.kind] - ORDER[y.it.kind] || (x.it.kind === 'local' || x.it.kind === 'member' ? x.i - y.i : x.it.label.localeCompare(y.it.label)))
+      .map((x) => x.it);
+    return items.length ? { from, to: caret, items } : null;
+  }
 }
 
 /** Split a parameter list at its top-level commas: [[start, end], ...] offsets into `text`. */

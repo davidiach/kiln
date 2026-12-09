@@ -327,7 +327,10 @@ fn main() {
   comfort: integer *literals* (and untyped integer constants) adapt to float context, so `x * 2` works when `x` is a float.
 - **`let` is immutable, `var` is mutable.** Assigning to a `let` is a compile error with a fix-it hint.
 - **Control flow:** `if`/`else if`/`else`, `while`, `for i in a..b` and `a..=b`, `for x in array_or_slice`, `break`,
-  `continue`, `return`, `match`, and `cond ? a : b`.
+  `continue`, `return`, `match`, and `cond ? a : b`. A loop can have a label, so `break` and `continue` can leave or
+  go on with an outer one from inside another: `outer: for y in 0..H { for x in 0..W { if hit(x, y) { break outer; } } }`.
+  A label the loops around don't have is an error (with "did you mean"), and so is giving a loop the label of one it's
+  inside.
 - **Operators:** the usual arithmetic, comparison and logical operators (short-circuiting), plus `& | ^ ~ << >> >>>` and
   compound assignment. Bitwise operators bind tighter than comparisons, so `x & 1 == 1` means what it looks like.
 - **Built-ins** compile to single wasm instructions where possible (`sqrt`, `floor`, `min`, `abs`, `select`, ...);
@@ -1245,7 +1248,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 376 tests: language semantics, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 381 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```

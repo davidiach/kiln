@@ -238,6 +238,9 @@ sound_at(t + 0.5, WAVE_TRIANGLE, note(60), note(60), 0.3, 0.5);</pre>
         <h3>Control flow</h3>
         <pre>if a &lt; b { } else if c { } else { }
 while cond { break; continue; }
+outer: for y in 0..4 {           // a label: break outer and continue outer
+  for x in 0..4 { if x == y { continue outer; } }
+}
 for i in 0..10 { }    // 0 to 9
 for i in 1..=10 { }   // 1 to 10
 for x in grid { }     // each element of an array or slice

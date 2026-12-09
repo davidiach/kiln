@@ -110,7 +110,7 @@ class Checker {
     this.impls = [];
     this.fn = null;
     this.scopes = [];
-    this.loops = 0;
+    this.loops = []; // the loops around: { label, span }
     this.origin = 'user';
     this.main = null;
     this.frame = null;
@@ -1085,7 +1085,7 @@ class Checker {
     const save = [this.fn, this.scopes, this.loops, this.origin];
     this.fn = null;
     this.scopes = [];
-    this.loops = 0;
+    this.loops = []; // the loops around: { label, span }
     this.origin = origin;
     try {
       return f();
@@ -1294,7 +1294,7 @@ class Checker {
     this.note = noteFor(sym);
     this.scopes = [new Map()];
     this.scopeEnd = [sym.decl.body.endSpan?.start];
-    this.loops = 0;
+    this.loops = []; // the loops around: { label, span }
     let first = 0;
     sym.paramSyms = [];
     if (sym.selfMode) {
@@ -1408,9 +1408,9 @@ class Checker {
         return;
       case 'While':
         this.cond(s.cond, 'while');
-        this.loops++;
+        this.enterLoop(s);
         this.block(s.body);
-        this.loops--;
+        this.loops.pop();
         return;
       case 'For': {
         for (const e of [s.start, s.end]) {
@@ -1423,9 +1423,9 @@ class Checker {
         this.declHover(s.sym, s.nameSpan);
         s.endLocal = this.declareLocal(`${s.name}.end`, 'int', false, true);
         this.scopes[this.scopes.length - 1].delete(`${s.name}.end`);
-        this.loops++;
+        this.enterLoop(s);
         this.block(s.body);
-        this.loops--;
+        this.loops.pop();
         this.scopes.pop();
         this.scopeEnd.pop();
         return;
@@ -1455,17 +1455,31 @@ class Checker {
         s.indexLocal = this.declareLocal(`${s.name}.i`, 'int', false, true);
         this.scopes[this.scopes.length - 1].delete(`${s.name}.items`);
         this.scopes[this.scopes.length - 1].delete(`${s.name}.i`);
-        this.loops++;
+        this.enterLoop(s);
         this.block(s.body);
-        this.loops--;
+        this.loops.pop();
         this.scopes.pop();
         this.scopeEnd.pop();
         return;
       }
       case 'Break':
-      case 'Continue':
-        if (this.loops === 0) this.err(`'${s.kind.toLowerCase()}' can only be used inside a loop`, s.span);
+      case 'Continue': {
+        const what = s.kind.toLowerCase();
+        if (!this.loops.length) {
+          this.err(`'${what}' can only be used inside a loop`, s.span);
+        } else if (s.label) {
+          const loop = this.loops.findLast((l) => l.label === s.label);
+          if (loop) {
+            this.hover(s.labelSpan, () => loop.text, loop.span);
+          } else {
+            const names = this.loops.map((l) => l.label).filter(Boolean);
+            const sug = suggest(s.label, names);
+            this.err(`no loop around this '${what}' is called '${s.label}'`, s.labelSpan,
+              sug ? `did you mean '${sug}'?` : names.length ? `the loops around it are called ${listText(names.map((n) => `'${n}'`))}` : `name a loop like this: ${s.label}: for i in 0..n { ... }`);
+          }
+        }
         return;
+      }
       case 'Return': {
         const ret = this.fn.ret;
         if (s.value) {
@@ -1605,6 +1619,17 @@ class Checker {
     const v = this.variantOwner(name);
     const s = v ? `${v.name}.${name}` : suggest(name, [...this.visibleNames(), ...Object.keys(INTRINSICS), ...SPECIAL, ...Object.keys(IMPORTS)]);
     this.err(`unknown name '${name}'`, span, s ? `did you mean '${s}'?` : undefined);
+  }
+
+  /** Going into a loop's body: its label, if it has one, is what 'break label' and 'continue label' name. */
+  enterLoop(s) {
+    if (!s.label) return this.loops.push({ label: null });
+    const text = `label ${s.label}: a ${s.kind === 'While' ? 'while' : 'for'} loop`;
+    if (this.loops.some((l) => l.label === s.label)) {
+      this.err(`this loop is inside another loop called '${s.label}'`, s.labelSpan, 'give it a name of its own, so break and continue say which they mean');
+    }
+    this.hover(s.labelSpan, () => text, s.labelSpan);
+    this.loops.push({ label: s.label, span: s.labelSpan, text });
   }
 
   /** The enum with a variant called `name`, for hints when the 'Enum.' prefix is missing. */
@@ -3695,7 +3720,7 @@ export function returns(s) {
     case 'If':
       return !!s.else && returns(s.then) && returns(s.else);
     case 'While':
-      return s.cond.constValue === true && !hasBreak(s.body);
+      return s.cond.constValue === true && !hasBreak(s.body, s.label);
     case 'Match':
       // a match handles every value (the checker makes sure), so it returns if every arm does
       return s.arms.length > 0 && s.arms.every((a) => returns(a.body));
@@ -3703,16 +3728,25 @@ export function returns(s) {
   return false;
 }
 
-function hasBreak(s) {
+/**
+ * Can `s` break out of the loop labeled `label` (null for one without a label) to
+ * the code after it? A plain break inside a nested loop belongs to that loop, and
+ * one naming another loop goes further out than this loop's end.
+ */
+function hasBreak(s, label = null, nested = false) {
   switch (s.kind) {
     case 'Break':
-      return true;
+      return s.label ? s.label === label : !nested;
     case 'Block':
-      return s.body.some(hasBreak);
+      return s.body.some((x) => hasBreak(x, label, nested));
     case 'If':
-      return hasBreak(s.then) || (!!s.else && hasBreak(s.else));
+      return hasBreak(s.then, label, nested) || (!!s.else && hasBreak(s.else, label, nested));
     case 'Match':
-      return s.arms.some((a) => hasBreak(a.body));
+      return s.arms.some((a) => hasBreak(a.body, label, nested));
+    case 'While':
+    case 'For':
+    case 'ForEach':
+      return !!label && hasBreak(s.body, label, true);
   }
-  return false; // breaks inside nested loops belong to those loops
+  return false;
 }

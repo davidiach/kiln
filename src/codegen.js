@@ -1426,7 +1426,7 @@ class FnGen {
           this.emit('i32.eqz');
           this.brIf(brk, 'exit loop');
         }
-        this.loops.push({ brk, cont });
+        this.loops.push({ brk, cont, label: s.label });
         this.block(s.body);
         this.loops.pop();
         this.br(cont, 'repeat');
@@ -1466,7 +1466,7 @@ class FnGen {
         this.emit(s.inclusive ? 'i32.gt_s' : 'i32.ge_s');
         this.brIf(brk, 'exit loop');
         this.open('block', VOID_BLOCK, cont);
-        this.loops.push({ brk, cont });
+        this.loops.push({ brk, cont, label: s.label });
         this.block(s.body);
         this.loops.pop();
         this.close();
@@ -1532,7 +1532,7 @@ class FnGen {
         });
         if (at !== null) this.release(at);
         this.open('block', VOID_BLOCK, cont);
-        this.loops.push({ brk, cont });
+        this.loops.push({ brk, cont, label: s.label });
         this.block(s.body);
         this.loops.pop();
         this.close();
@@ -1547,11 +1547,13 @@ class FnGen {
         return;
       }
       case 'Break':
-        this.br(this.loops[this.loops.length - 1].brk, 'break');
+      case 'Continue': {
+        // the innermost loop, or the one the label names
+        const loop = s.label ? this.loops.findLast((l) => l.label === s.label) : this.loops.at(-1);
+        if (s.kind === 'Break') this.br(loop.brk, s.label ? `break ${s.label}` : 'break');
+        else this.br(loop.cont, s.label ? `continue ${s.label}` : 'continue');
         return;
-      case 'Continue':
-        this.br(this.loops[this.loops.length - 1].cont, 'continue');
-        return;
+      }
       case 'Return':
         if (s.value) this.expr(s.value);
         if (this.sym.selfMode === 'var') this.pushSelf();
