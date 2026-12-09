@@ -2,11 +2,11 @@
 // <pre>, with line numbers, auto-indent, error underlines, a tooltip saying
 // what the name under the mouse is, and, for the name at the caret, its
 // declaration and other uses marked (Ctrl/Cmd+click or F12 goes to the
-// declaration).
+// declaration, F2 renames it everywhere).
 
 import { highlightKiln } from './highlight.js';
 
-export function createEditor(root, { onChange, onRun }) {
+export function createEditor(root, { onChange, onRun, onRename }) {
   root.classList.add('editor');
   root.innerHTML = `
     <div class="gutter" aria-hidden="true"><div class="gutter-inner"></div></div>
@@ -144,6 +144,8 @@ export function createEditor(root, { onChange, onRun }) {
 
   function hideTip() {
     clearTimeout(hoverTimer);
+    if (renaming) return; // the tip is the rename box's caption
+    tip.classList.remove('note');
     tip.hidden = true;
     shownHover = null;
   }
@@ -168,7 +170,7 @@ export function createEditor(root, { onChange, onRun }) {
   }
 
   ta.addEventListener('mousemove', (e) => {
-    if (!hovers.length || e.buttons) return;
+    if (!hovers.length || e.buttons || renaming) return;
     const at = offsetAt(e.clientX, e.clientY);
     if (shownHover && at >= shownHover.start && at < shownHover.end) return;
     hideTip();
@@ -241,6 +243,82 @@ export function createEditor(root, { onChange, onRun }) {
     goToDef(h);
   });
 
+  // ---- F2: rename the name at the caret everywhere, in a box over it
+  const box = document.createElement('input');
+  box.className = 'rename-box';
+  box.spellcheck = false;
+  box.setAttribute('aria-label', 'New name');
+  box.hidden = true;
+  root.querySelector('.code').append(box);
+  let renaming = null; // the tip being renamed
+  let noteTimer = 0;
+
+  /** A short message in the tip, under the name at `h`. */
+  function note(h, text, ms = 0) {
+    showTip({ ...h, text });
+    tip.classList.add('note');
+    clearTimeout(noteTimer);
+    if (ms) noteTimer = setTimeout(hideTip, ms);
+  }
+
+  function startRename() {
+    const h = nameAtCaret();
+    if (!h || !onRename) return false;
+    if (!h.def) {
+      note(h, h.text.endsWith('(built in)') ? 'built in: it keeps its name' : h.text.endsWith('(prelude)') ? 'from the prelude: it keeps its name' : "this can't be renamed", 2000);
+      return true;
+    }
+    renaming = h;
+    metrics ??= measure();
+    const line = h.line - 1;
+    const col = h.start - lineStarts[line];
+    box.value = hoverSource.slice(h.start, h.end);
+    box.style.left = `${metrics.padL + col * metrics.charW - ta.scrollLeft - 3}px`;
+    box.style.top = `${metrics.padT + line * metrics.lineH - ta.scrollTop - 1}px`;
+    box.style.minWidth = `${(h.end - h.start + 6) * metrics.charW}px`;
+    box.hidden = false;
+    box.focus();
+    box.select();
+    const n = hovers.filter((x) => x.def?.start === h.def.start).length;
+    note(h, `rename ${n === 1 ? 'it' : `all ${n}`} · Enter to apply, Esc to cancel`);
+    return true;
+  }
+
+  function endRename(refocus = true) {
+    if (!renaming) return;
+    renaming = null;
+    box.hidden = true;
+    tip.classList.remove('note');
+    hideTip();
+    if (refocus) ta.focus();
+  }
+
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      endRename();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const h = renaming;
+      const r = onRename(h.start, box.value);
+      if (r.error) {
+        note(h, r.error);
+        return;
+      }
+      endRename();
+      if (!r.count) return;
+      // one edit, so one undo puts it all back
+      const keep = ta.scrollTop;
+      ta.select();
+      insert(r.source);
+      const mine = r.spans.find((x) => x.start >= h.start - 1) ?? r.spans[0];
+      ta.setSelectionRange(mine.start, mine.end);
+      ta.scrollTop = keep;
+      sync();
+    }
+  });
+  box.addEventListener('blur', () => endRename(false));
+
   ta.addEventListener('input', () => {
     hideTip();
     useMarks = [];
@@ -250,6 +328,7 @@ export function createEditor(root, { onChange, onRun }) {
     onChange?.(ta.value);
   });
   ta.addEventListener('scroll', () => {
+    endRename(false);
     hideTip();
     sync();
   });
@@ -258,6 +337,10 @@ export function createEditor(root, { onChange, onRun }) {
     const mod = e.ctrlKey || e.metaKey;
     if (e.key === 'F12' && !mod && !e.shiftKey && !e.altKey) {
       if (goToDef(nameAtCaret())) e.preventDefault();
+      return;
+    }
+    if (e.key === 'F2' && !mod && !e.shiftKey && !e.altKey) {
+      if (startRename()) e.preventDefault();
       return;
     }
     if (mod && e.key === 'Enter') {

@@ -260,6 +260,19 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 /* Ctrl/Cmd over a name: a link to its declaration */
 .hl .link { text-decoration: underline; text-underline-offset: 3px; }
 .code textarea.linking { cursor: pointer; }
+.rename-box {
+  position: absolute;
+  z-index: 6;
+  height: calc(var(--code-line) + 2px);
+  padding: 0 2px;
+  border: 1px solid var(--cobalt);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--ink);
+  font: var(--code-size)/var(--code-line) var(--mono);
+  outline: 2px solid var(--sel);
+}
+.hover-tip.note { color: var(--muted); font-family: var(--sans); }
 .hover-tip {
   position: absolute;
   z-index: 5;

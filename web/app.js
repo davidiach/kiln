@@ -1,6 +1,7 @@
 // The Kiln playground: editor + live compiler + runner + inspector tabs.
 
 import { compile, PRELUDE } from '../src/compiler.js';
+import { rename } from '../src/rename.js';
 import { profileLines } from '../src/runtime.js';
 import { createEditor } from './editor.js';
 import { Runner } from './runner.js';
@@ -47,7 +48,7 @@ let runtimeError = null;
 let profileShown = null; // the Profile tab's numbers: { p: profileLines(...), main, frames }
 let quietSwap = false; // the next swap only adds or removes the profiler's counters
 
-const editor = createEditor($('#editor'), { onChange: onEdit, onRun: () => run(true) });
+const editor = createEditor($('#editor'), { onChange: onEdit, onRun: () => run(true), onRename: (at, name) => rename(editor.value, at, name) });
 const audio = new AudioEngine({ muted: store.get('kiln.muted') === '1', onChange: showSound });
 const runner = new Runner({
   audio,

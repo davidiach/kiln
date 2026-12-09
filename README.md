@@ -255,6 +255,12 @@ declared: a function, a variable, a struct's field, an enum's variant, the `fn *
 underlines the names that lead somewhere. With the caret on a name, its declaration and every use of it are tinted,
 with the declaration underlined, so you can see at a glance where a variable is read, or which calls a function has.
 
+**F2** renames the name at the caret everywhere: type the new name in the box over it and press Enter. One undo puts it
+all back. Only what the name refers to changes: renaming a struct's field `x` leaves a vector's `.x` and every other
+`x` alone. A rename that would break the program (the new name is taken) or change what another name means (a
+parameter of that name would capture a use) is refused with the reason, and so are built-in and prelude names, `main`
+and `frame`, and exported functions.
+
 ## A taste
 
 ```rust
@@ -1129,7 +1135,11 @@ A few details I enjoyed:
   the name was declared. The tips are written once checking is over, when every type is final, and spans seen in
   several copies get one line per copy. Names the parser made up, and anything whose type is an error, are left out.
   A declaration is a span too, so the copies of a generic all lead back to the one template, and the editor finds a
-  name's uses by looking for every tip that leads to the same place. It's off by default, so `kiln`
+  name's uses by looking for every tip that leads to the same place.
+- **Renaming checks itself.** [`src/rename.js`](src/rename.js) replaces the tips that lead to the name's declaration,
+  compiles the result, and checks that every tip is still there and leads where it did, shifted by the rename. A
+  generic nothing uses isn't checked, so it has no tips; if the old name appears in one, the rename is refused rather
+  than risk missing a use. It's off by default, so `kiln`
   and exported pages don't pay for it; in the playground it adds a millisecond or two to compiling snake.
 - **Traps know where they came from.** Bounds and division checks call an imported `__trap(site, value)`; the site
   indexes a table the compiler emits, so the runtime can say *which* array, *what* index and *which line*.
@@ -1175,7 +1185,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 351 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers and go to definition, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 356 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers, go to definition and rename, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
