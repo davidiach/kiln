@@ -32,8 +32,9 @@ function kilnTokens(src) {
 }
 
 /**
- * Highlight Kiln source. `marks` are [start, end) ranges (compile errors)
- * that get an extra "err" class for a wavy underline.
+ * Highlight Kiln source. `marks` are [start, end) ranges that get extra
+ * classes: "err" (a compile error's wavy underline) unless a third element
+ * names others, like [start, end, 'use def'].
  */
 export function highlightKiln(src, marks = []) {
   const bounds = new Set();
@@ -41,7 +42,7 @@ export function highlightKiln(src, marks = []) {
     bounds.add(a);
     bounds.add(b);
   }
-  const inMark = (pos) => marks.some(([a, b]) => pos >= a && pos < b);
+  const marksAt = (pos) => marks.filter(([a, b]) => pos >= a && pos < b).map((m) => m[2] ?? 'err');
   let html = '';
   for (const [start, end, cls] of kilnTokens(src)) {
     // split the token wherever an error range begins or ends inside it
@@ -52,12 +53,12 @@ export function highlightKiln(src, marks = []) {
     for (let i = 0; i < cuts.length - 1; i++) {
       const a = cuts[i];
       const piece = escapeHtml(src.slice(a, cuts[i + 1]));
-      const classes = [cls, inMark(a) ? 'err' : ''].filter(Boolean).join(' ');
+      const classes = [cls, ...marksAt(a)].filter(Boolean).join(' ');
       html += classes ? `<span class="${classes}">${piece}</span>` : piece;
     }
   }
   // An error at the very end (e.g. a missing '}') still needs something to underline.
-  if (marks.some(([a]) => a >= src.length)) html += '<span class="err"> </span>';
+  if (marks.some(([a, , c]) => a >= src.length && !c)) html += '<span class="err"> </span>';
   return html;
 }
 

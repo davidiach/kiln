@@ -254,6 +254,12 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   outline: none;
 }
 .code textarea::selection { background: var(--sel); color: transparent; }
+/* the name at the caret: its declaration and its other uses */
+.hl .use { background: light-dark(#9a520021, #ffc47a26); border-radius: 2px; }
+.hl .use.def { box-shadow: inset 0 -2px 0 light-dark(#9a520099, #ffc47a99); }
+/* Ctrl/Cmd over a name: a link to its declaration */
+.hl .link { text-decoration: underline; text-underline-offset: 3px; }
+.code textarea.linking { cursor: pointer; }
 .hover-tip {
   position: absolute;
   z-index: 5;

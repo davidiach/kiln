@@ -222,7 +222,7 @@ again print nothing and make no sound.
 
 Every program can be rewound, without changes to the program: see [How it works](#how-it-works).
 
-### Hover to see types
+### Hover a name, jump to where it's declared
 
 Rest the mouse on a name in the editor and a tip says what it is, in Kiln:
 
@@ -245,8 +245,14 @@ param xs: [Cell]    (in first<Cell>)
 param xs: [Dir]     (in first<Dir>)
 ```
 
+Names from the prelude say so (`fn rect(x: int, y: int, w: int, h: int, color: int)    (prelude)`), as built-ins do.
 Tips come from the last compile, which runs as you type, so they work while the program has errors too, except on
 what the errors are about.
+
+**Ctrl+click** a name (**Cmd+click** on a Mac), or put the caret on it and press **F12**, to go to where it's
+declared: a function, a variable, a struct's field, an enum's variant, the `fn *` behind a `*`. Holding Ctrl or Cmd
+underlines the names that lead somewhere. With the caret on a name, its declaration and every use of it are tinted,
+with the declaration underlined, so you can see at a glance where a variable is read, or which calls a function has.
 
 ## A taste
 
@@ -1118,9 +1124,11 @@ A few details I enjoyed:
   error says the pattern always matches instead of pointing at an arm nobody wrote. A match with one arm and no guard
   (`let Vec2(x, y) = v;`) binds the names to the value's locals and runs the arm, with no block around it.
 - **Hovers are recorded while checking.** With `compile(src, { hovers: true })`, the checker notes each name it
-  resolves in your code: its span, the copy of a generic it was checking, and a function that writes the tip. The
-  tips are written once checking is over, when every type is final, and spans seen in several copies get one line per
-  copy. Names the parser made up, and anything whose type is an error, are left out. It's off by default, so `kiln`
+  resolves in your code: its span, the copy of a generic it was checking, a function that writes the tip, and where
+  the name was declared. The tips are written once checking is over, when every type is final, and spans seen in
+  several copies get one line per copy. Names the parser made up, and anything whose type is an error, are left out.
+  A declaration is a span too, so the copies of a generic all lead back to the one template, and the editor finds a
+  name's uses by looking for every tip that leads to the same place. It's off by default, so `kiln`
   and exported pages don't pay for it; in the playground it adds a millisecond or two to compiling snake.
 - **Traps know where they came from.** Bounds and division checks call an imported `__trap(site, value)`; the site
   indexes a table the compiler emits, so the runtime can say *which* array, *what* index and *which line*.
@@ -1166,7 +1174,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 346 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 349 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers and go to definition, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```

@@ -2,18 +2,36 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { compile } from '../src/compiler.js';
+import { highlightKiln } from '../web/highlight.js';
 
 /**
  * The hover text at a spot in src, or null. The spot is given by some text
  * around it, with '|' just before the name: at(r, src, 'print(|q + r').
  */
 function hoverAt(r, src, where) {
+  return hoverEntry(r, src, where)?.text ?? null;
+}
+
+function spot(src, where) {
   const bar = where.indexOf('|');
   const needle = where.replace('|', '');
   const i = src.indexOf(needle);
   assert.ok(i >= 0 && src.indexOf(needle, i + 1) < 0, `'${needle}' must occur once`);
-  const at = i + Math.max(bar, 0);
-  return r.hovers.find((h) => h.start <= at && at < h.end)?.text ?? null;
+  return i + Math.max(bar, 0);
+}
+
+function hoverEntry(r, src, where) {
+  const at = spot(src, where);
+  return r.hovers.find((h) => h.start <= at && at < h.end) ?? null;
+}
+
+/** Where the name at `where` is declared, as the same kind of spot ('|' before it), or null. */
+function defAt(r, src, where) {
+  const d = hoverEntry(r, src, where)?.def;
+  if (!d) return null;
+  const line = src.split('\n')[d.line - 1];
+  assert.equal(src.slice(d.start - d.col + 1).startsWith(line), true, 'line and col match start');
+  return `${d.line}: ${line.slice(0, d.col - 1)}|${line.slice(d.col - 1)}`;
 }
 
 const src = `enum Option<T> { None, Some(T) }
@@ -129,6 +147,70 @@ test("the parser's hidden names never show, and taking a tuple apart shows just 
   assert.ok(r.hovers.every((h) => !h.text.includes('#')));
 });
 
+test('each name leads to where it is declared', () => {
+  const r = compile(src, { hovers: true });
+  const def = (where) => defAt(r, src, where);
+  // variables and parameters
+  assert.equal(def('print(|q + r'), '16:   let (|q, r) = divmod(17, 5);');
+  assert.equal(def('(|a / b'), '13: fn divmod(|a: int, b: int) -> (int, int) { return (a / b, a % b); }');
+  assert.equal(def('sqrt(|self.x'), '5:   fn len(|self) -> float { return sqrt(self.x * self.x + self.y * self.y); }');
+  assert.equal(def('print(|c.0'), '21:   if let Some(|c) = o { print(c.0, v.len(), grid[0]); }');
+  assert.equal(def('score += |a * b'), '23:   for (|a, b) in cells { score += a * b; }');
+  assert.equal(def('|score += '), '9: var |score = 0;');
+  assert.equal(def('|grid[0]'), '10: var |grid: [int; 16];');
+  assert.equal(def('+= |SPEED'), '7: const |SPEED = 2.5;');
+  // a declaration leads to itself
+  assert.equal(def('let |o ='), '19:   let |o = first(cells);');
+  // functions, methods, generics, types, fields and variants
+  assert.equal(def('= |divmod(17'), '13: fn |divmod(a: int, b: int) -> (int, int) { return (a / b, a % b); }');
+  assert.equal(def('v.|len()'), '5:   fn |len(self) -> float { return sqrt(self.x * self.x + self.y * self.y); }');
+  assert.equal(def('|first(fl)'), '14: fn |first<T>(xs: [T]) -> Option<T> { return len(xs) > 0 ? Option.Some(xs[0]) : Option.None; }');
+  assert.equal(def('v = |Vec2('), '3: struct |Vec2 { x: float, y: float }');
+  assert.equal(def('v.|x +='), '3: struct Vec2 { |x: float, y: float }');
+  assert.equal(def('if let |Some(c)'), '1: enum Option<T> { None, |Some(T) }');
+  assert.equal(def('Dir.|Up {'), '2: enum Dir { |Up, Down }');
+  assert.equal(def('-> |Option<T> {'), '1: enum |Option<T> { None, Some(T) }');
+  // nowhere in your code to go: built-ins, the prelude, tuple elements, lanes
+  assert.equal(def('|sqrt('), null);
+  assert.equal(def('|rand()'), null);
+  assert.equal(def('c.|0'), null);
+  assert.equal(def('w.|y'), null);
+});
+
+test('declarations have tips too, and the prelude says where its names come from', () => {
+  const code = `struct Ring<T> { items: [T], n: int }
+enum Shape { Dot, Circle(r: float) }
+var xs: [int; 2];
+fn main() {
+  let r = Ring(xs, 2);
+  let s = Shape.Circle(1.0);
+  rect(0, 0, WIDTH, 2, 0);
+  print(r.n, s);
+}`;
+  const r = compile(code, { hovers: true });
+  assert.ok(r.ok, r.errors?.map((e) => e.message).join('\n'));
+  // a generic's fields and variants read as written, once for all its copies
+  assert.equal(hoverAt(r, code, '{ |items'), 'field Ring<T>.items: [T]');
+  assert.equal(hoverAt(r, code, '|Circle(r'), 'Shape.Circle(r: float)');
+  assert.equal(hoverAt(r, code, 'Shape.|Circle(1'), 'Shape.Circle(r: float)');
+  assert.equal(hoverAt(r, code, 'r.|n'), 'field Ring<int>.n: int');
+  assert.equal(defAt(r, code, 'r.|n'), '1: struct Ring<T> { items: [T], |n: int }');
+  assert.equal(hoverAt(r, code, '|rect('), 'fn rect(x: int, y: int, w: int, h: int, color: int)    (prelude)');
+  assert.equal(hoverAt(r, code, '|WIDTH'), 'const WIDTH: int = 320    (prelude)');
+  assert.equal(defAt(r, code, '|rect('), null);
+});
+
+test('the highlighter marks a name and its uses without losing its colors', () => {
+  const code = 'let x = 1;\nprint(x);';
+  const html = highlightKiln(code, [[4, 5, 'use def'], [17, 18, 'use'], [11, 16, 'link']]);
+  assert.match(html, /<span class="use def">x<\/span>/);
+  assert.match(html, /<span class="use">x<\/span>/);
+  assert.match(html, /<span class="f link">print<\/span>/);
+  assert.doesNotMatch(html, /err/);
+  // errors still underline, and one past the end still shows
+  assert.match(highlightKiln('fn', [[2, 3]]), /<span class="err"> <\/span>$/);
+});
+
 test('hovers work while the program has errors, except for what is wrong', () => {
   const bad = `fn main() {
   let n = 4;
@@ -158,6 +240,12 @@ test('in every example, each hover covers a name in your code', () => {
       const text = code.slice(h.start, h.end);
       assert.match(text, /^([A-Za-z_]\w*|\d+|[-+*/%<>=!]+)$/, `${f}:${h.line}: '${text}'`);
       assert.ok(h.text && !h.text.includes('#'), `${f}:${h.line}: ${h.text}`);
+      if (h.def) {
+        // the declaration is the same name, and has a tip of its own that leads to itself
+        assert.equal(code.slice(h.def.start, h.def.end), text, `${f}:${h.line}: '${text}'`);
+        const there = r.hovers.find((x) => x.start === h.def.start);
+        assert.ok(there && there.def?.start === h.def.start, `${f}:${h.line}: '${text}' declared on line ${h.def.line}`);
+      }
     }
     total += r.hovers.length;
   }

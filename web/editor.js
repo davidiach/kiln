@@ -1,6 +1,8 @@
 // A small code editor: a transparent <textarea> on top of a highlighted
-// <pre>, with line numbers, auto-indent, error underlines, and a tooltip
-// saying what the name under the mouse is.
+// <pre>, with line numbers, auto-indent, error underlines, a tooltip saying
+// what the name under the mouse is, and, for the name at the caret, its
+// declaration and other uses marked (Ctrl/Cmd+click or F12 goes to the
+// declaration).
 
 import { highlightKiln } from './highlight.js';
 
@@ -20,9 +22,11 @@ export function createEditor(root, { onChange, onRun }) {
   let errorLines = new Set();
   let lineCount = 0;
   let heat = null; // line -> 0..1, from the Profile tab
+  let useMarks = []; // [start, end, 'use' | 'use def'] for the name at the caret
+  let linkMark = null; // [start, end, 'link'] for the name under the mouse while Ctrl/Cmd is held
 
   function render() {
-    code.innerHTML = highlightKiln(ta.value, marks) + '\n';
+    code.innerHTML = highlightKiln(ta.value, linkMark ? [...marks, ...useMarks, linkMark] : [...marks, ...useMarks]) + '\n';
     const n = ta.value.split('\n').length;
     if (n !== lineCount || errorLines.size || gutter.querySelector('.bad')) {
       lineCount = n;
@@ -87,7 +91,7 @@ export function createEditor(root, { onChange, onRun }) {
   tip.setAttribute('role', 'tooltip');
   tip.hidden = true;
   root.querySelector('.code').append(tip);
-  let hovers = []; // [{ start, end, line, col, text }], sorted by start
+  let hovers = []; // [{ start, end, line, col, text, def? }], sorted by start
   let hoverSource = null; // the source they describe; once the text changes they're stale
   let lineStarts = [];
   let hoverTimer = 0;
@@ -176,8 +180,72 @@ export function createEditor(root, { onChange, onRun }) {
   for (const ev of ['mouseleave', 'mousedown', 'keydown', 'blur']) ta.addEventListener(ev, hideTip);
   addEventListener('resize', () => (metrics = null));
 
+  // ---- the name at the caret: mark where it's declared and everywhere it's used
+  let useKey = '';
+
+  /** The name at the caret (or just before it, as after typing it), or the name selected, or null. */
+  function nameAtCaret() {
+    if (ta.value !== hoverSource) return null;
+    const p = ta.selectionStart;
+    if (p !== ta.selectionEnd) {
+      const h = hoverAt(p);
+      return h && h.start === p && h.end === ta.selectionEnd ? h : null;
+    }
+    return hoverAt(p) ?? hoverAt(p - 1);
+  }
+
+  function updateUses() {
+    const h = document.activeElement === ta ? nameAtCaret() : null;
+    const next = h?.def ? hovers.filter((x) => x.def?.start === h.def.start).map((x) => [x.start, x.end, x.start === h.def.start ? 'use def' : 'use']) : [];
+    const key = next.map((m) => m[0]).join(',');
+    if (key === useKey) return;
+    useKey = key;
+    useMarks = next;
+    render();
+  }
+  document.addEventListener('selectionchange', () => document.activeElement === ta && updateUses());
+  for (const ev of ['keyup', 'mouseup', 'focus']) ta.addEventListener(ev, updateUses);
+
+  /** Put the caret on the declaration of `h`, scrolling it into view. */
+  function goToDef(h) {
+    if (!h?.def) return false;
+    hideTip();
+    ta.focus();
+    ta.setSelectionRange(h.def.start, h.def.end);
+    metrics ??= measure();
+    const top = (h.def.line - 1) * metrics.lineH;
+    if (top < ta.scrollTop || top + metrics.lineH > ta.scrollTop + ta.clientHeight) {
+      ta.scrollTop = Math.max(0, top - ta.clientHeight / 3);
+    }
+    sync();
+    updateUses();
+    return true;
+  }
+
+  function setLink(h) {
+    const next = h?.def ? [h.start, h.end, 'link'] : null;
+    ta.classList.toggle('linking', !!next);
+    if (next?.[0] === linkMark?.[0] && next?.[1] === linkMark?.[1]) return;
+    linkMark = next;
+    render();
+  }
+  ta.addEventListener('mousemove', (e) => setLink(e.ctrlKey || e.metaKey ? hoverAt(offsetAt(e.clientX, e.clientY)) : null));
+  ta.addEventListener('mouseleave', () => setLink(null));
+  ta.addEventListener('keyup', (e) => (e.key === 'Control' || e.key === 'Meta') && setLink(null));
+  ta.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || !(e.ctrlKey || e.metaKey)) return;
+    const h = hoverAt(offsetAt(e.clientX, e.clientY));
+    if (!h?.def) return;
+    e.preventDefault();
+    setLink(null);
+    goToDef(h);
+  });
+
   ta.addEventListener('input', () => {
     hideTip();
+    useMarks = [];
+    useKey = '';
+    linkMark = null;
     render();
     onChange?.(ta.value);
   });
@@ -188,6 +256,10 @@ export function createEditor(root, { onChange, onRun }) {
 
   ta.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
+    if (e.key === 'F12' && !mod && !e.shiftKey && !e.altKey) {
+      if (goToDef(nameAtCaret())) e.preventDefault();
+      return;
+    }
     if (mod && e.key === 'Enter') {
       e.preventDefault();
       onRun?.();
@@ -239,6 +311,9 @@ export function createEditor(root, { onChange, onRun }) {
       ta.scrollTop = 0;
       marks = [];
       errorLines = new Set();
+      useMarks = [];
+      useKey = '';
+      linkMark = null;
       render();
     },
     /** heat: Map of line -> 0..1, or null to clear it. */
@@ -253,6 +328,7 @@ export function createEditor(root, { onChange, onRun }) {
       hoverSource = source;
       lineStarts = [0];
       for (let i = 0; i < source.length; i++) if (source[i] === '\n') lineStarts.push(i + 1);
+      updateUses();
     },
     /** errors: [{ start, end, line }] */
     setErrors(errors) {
