@@ -205,6 +205,14 @@ match (dx, dy) {
   _ =&gt; {}
 }</pre>
         <p>A tuple groups values without naming a struct: <code>(int, float)</code> is a type, <code>(1, 2.5)</code> a value, and <code>t.0</code> its first element. Tuples go wherever values go (arrays, fields, enum payloads, <code>Option&lt;(int, int)&gt;</code>), compare with <code>==</code>, and are taken apart by <code>let (a, b) = ...</code>, by assigning to <code>(a, b)</code> (the right side is worked out first) and by patterns. A tuple has at least two elements; <code>(x)</code> is just <code>x</code>. Like structs they live in locals, and taking one apart copies nothing.</p>
+        <h3>if let, while let, let ... else</h3>
+        <pre>if let Some(b) = best { print(b); } else { print("none yet"); }
+while let Some(d) = turns.pop_front() { ... }
+let Some(i) = find(body, c) else { return false; };
+print(i);                          // i exists from here on
+let Vec2(x, y) = v;                // always matches: no else
+for (name, score) in table { ... }</pre>
+        <p>When one case of a match matters, <code>if let</code> runs a block if the pattern matches, <code>while let</code> loops while it does, and <code>let ... else</code> binds the pattern's names for the rest of the block, running the <code>else</code> (which must <code>return</code>, <code>break</code> or <code>continue</code>) when it doesn't. They are matches underneath, so any pattern works and the code is the same. A pattern that always matches, like a struct's, needs no <code>else</code>.</p>
         <h3>SIMD vectors</h3>
         <pre>let v = f32x4(1.0, 2.0, 3.0, 4.0);  // four 32-bit floats in one register
 let k = i32x4(7);                     // 7 in all four lanes

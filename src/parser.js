@@ -39,6 +39,11 @@ function typeLike(n) {
   return n.kind === 'FnType';
 }
 
+/** The `_ => ...` arm that if let, while let and let ... else add for when the pattern doesn't match. */
+function fallbackArm(body, span) {
+  return { patterns: [{ kind: 'PWild', span }], guard: null, body, span, arrowSpan: span, fallback: true };
+}
+
 export function parse(tokens) {
   return new Parser(tokens).program();
 }
@@ -337,9 +342,13 @@ class Parser {
     if (this.is('(')) {
       // let (a, b) = (1, 2); at the top level: a hidden constant holding the
       // tuple, and a constant (let) or global (var) for each name
-      const m = this.unpackLet(kw, mutable);
+      const m = this.unpackLet(kw, mutable, this.unpackNames(), true);
       for (const s of m.stmts) s.kind = 'Global';
       return m;
+    }
+    if (this.peek().kind === 'ident' && ['(', '.'].includes(this.peek(1).text)) {
+      throw this.error('a pattern like this can only take a value apart inside a function', this.peek(),
+        `at the top level, declare each global by itself, or take tuples apart: ${kw.text} (a, b) = (1, 2);`);
     }
     const nameTok = this.ident('a variable name');
     let type = null;
@@ -438,7 +447,24 @@ class Parser {
       else body.push(st);
     }
     const close = this.next();
-    return { kind: 'Block', body, span: open, endSpan: close };
+    return { kind: 'Block', body: this.letPatterns(body, close), span: open, endSpan: close };
+  }
+
+  /**
+   * let Some(x) = o else { return; }; rest...  is  match o { Some(x) => { rest... }, _ => { return; } }
+   * so the pattern's names exist for the rest of the block. Without 'else' the
+   * pattern must always match (let Vec2(x, y) = v;), which the checker makes sure of.
+   */
+  letPatterns(body, close) {
+    for (let i = body.length - 1; i >= 0; i--) {
+      const s = body[i];
+      if (s.kind !== 'LetPattern') continue;
+      const rest = { kind: 'Block', body: body.slice(i + 1), span: s.span, endSpan: close };
+      const arms = [{ patterns: [s.pattern], guard: null, body: rest, span: s.pattern.span, arrowSpan: s.span }];
+      if (s.else) arms.push(fallbackArm(s.else, s.elseSpan));
+      body.splice(i, body.length - i, { kind: 'Match', scrutinee: s.init, arms, isStmt: true, sugar: s.else ? 'let-else' : 'let', span: s.span, endSpan: close });
+    }
+    return body;
   }
 
   statement() {
@@ -447,6 +473,7 @@ class Parser {
     if (this.is('if')) return this.ifStmt();
     if (this.is('while')) {
       this.next();
+      if (this.is('let')) return this.whileLet(t);
       const cond = this.condition('while');
       const body = this.block();
       return { kind: 'While', cond, body, span: t };
@@ -723,7 +750,16 @@ class Parser {
   letStmt() {
     const kw = this.next();
     const mutable = kw.text === 'var';
-    if (this.is('(')) return this.unpackLet(kw, mutable);
+    if (this.is('(')) {
+      // let (a, b) = pair;  or a pattern in parentheses: let (Some(a), b) = ... else { ... }
+      const names = this.attempt(() => {
+        const n = this.unpackNames();
+        return this.is('=') || this.is(':') ? n : null;
+      });
+      return names ? this.unpackLet(kw, mutable, names) : this.letPattern(kw, mutable);
+    }
+    // let Some(x) = o else { ... };  let Vec2(x, y) = v;
+    if (this.peek().kind === 'ident' && ['(', '.'].includes(this.peek(1).text)) return this.letPattern(kw, mutable);
     const nameTok = this.ident('a variable name');
     let type = null;
     let init = null;
@@ -760,8 +796,42 @@ class Parser {
    * let (a, b) = value;  is  let tuple#1 = value; let a = tuple#1.0; let b = tuple#1.1;
    * (the checker makes sure the value is a tuple of two, and says so if not).
    */
-  unpackLet(kw, mutable) {
-    const names = this.unpackNames();
+  unpackLet(kw, mutable, names, top = false) {
+    const pattern = this.namesText(names);
+    const type = this.eat(':') ? this.type() : null;
+    if (!this.is('=')) throw this.error(`'${kw.text} (...)' needs a value to take apart`, this.peek(), `like ${kw.text} (a, b) = pair;`);
+    this.next();
+    const init = this.expr();
+    if (this.is('else') && !top) {
+      // let (a, Up) = g else { ... }: the names are a pattern after all
+      const asPattern = (n) => n.items
+        ? { kind: 'PTuple', args: n.items.map(asPattern), rest: false, span: n.span }
+        : n.name === '_' ? { kind: 'PWild', span: n.span } : { kind: 'PName', path: [n.name], args: null, rest: false, span: n.span };
+      return this.finishLetPattern(kw, mutable, asPattern(names), type, init);
+    }
+    this.expect(';', 'after variable declaration');
+    const tmp = this.temp();
+    const stmts = [{ kind: 'Let', mutable: false, name: tmp, type, init, span: names.span, unpack: names.items.length, pattern }];
+    this.unpackFrom(names, tmp, mutable, stmts);
+    return { kind: 'Multi', stmts, span: kw };
+  }
+
+  /** let a = tmp.0; let b = tmp.1; ...  for the names in `pat`, taking nested tuples apart through more temporaries. */
+  unpackFrom(pat, tmp, mutable, stmts) {
+    pat.items.forEach((item, i) => {
+      const field = { kind: 'Field', target: { kind: 'Ident', name: tmp, span: item.span }, name: String(i), nameSpan: item.span, span: item.span };
+      if (item.items) {
+        const inner = this.temp();
+        stmts.push({ kind: 'Let', mutable: false, name: inner, type: null, init: field, span: item.span, unpack: item.items.length });
+        this.unpackFrom(item, inner, mutable, stmts);
+      } else if (item.name !== '_') {
+        stmts.push({ kind: 'Let', mutable, name: item.name, type: null, init: field, span: item.span });
+      }
+    });
+  }
+
+  /** (a, (b, _)) as written, making sure no name is there twice. */
+  namesText(names) {
     const seen = new Set();
     const text = (p) => {
       if (!p.items) {
@@ -771,23 +841,48 @@ class Parser {
       }
       return `(${p.items.map(text).join(', ')})`;
     };
-    const pattern = text(names);
+    return text(names);
+  }
+
+  /** let Some(x) = value else { ... };  or  let Vec2(x, y) = value;  (see letPatterns) */
+  letPattern(kw, mutable) {
+    const first = this.peek();
+    const pattern = this.alternatives();
+    if (first.text === '(' && pattern.kind !== 'PTuple') {
+      throw this.error('taking a tuple apart needs at least two names', first, 'for one value, leave out the parentheses');
+    }
     const type = this.eat(':') ? this.type() : null;
-    if (!this.is('=')) throw this.error(`'${kw.text} (...)' needs a value to take apart`, this.peek(), `like ${kw.text} (a, b) = pair;`);
+    if (!this.is('=')) {
+      const what = pattern.kind === 'PTuple' ? '(...)' : pattern.kind === 'PName' ? `${pattern.path.join('.')}(...)` : '...';
+      throw this.error(`'${kw.text} ${what}' needs a value to take apart`, this.peek(), pattern.kind === 'PTuple' ? `like ${kw.text} (a, b) = pair;` : `like ${kw.text} Some(x) = value else { return; };`);
+    }
     this.next();
-    const init = this.expr();
-    this.expect(';', 'after variable declaration');
+    return this.finishLetPattern(kw, mutable, pattern, type, this.expr());
+  }
+
+  finishLetPattern(kw, mutable, pattern, type, init) {
+    let otherwise = null;
+    let elseSpan = null;
+    if (this.is('else')) {
+      elseSpan = this.next();
+      if (!this.is('{')) throw this.error(`expected '{' after 'else', found ${this.describe(this.peek())}`, this.peek(), `like ${kw.text} Some(x) = value else { return; };`);
+      otherwise = this.block();
+      this.eat(';');
+    } else {
+      this.expect(';', 'after variable declaration');
+    }
+    if (mutable) {
+      throw new CompileError("only 'let' can take a value apart with a pattern like this", kw,
+        "the names it binds can't change; copy one into a var afterwards: var y = x;");
+    }
     const stmts = [];
-    const unpack = (pat, value, type) => {
+    if (type) {
+      // let Some(x): Option<int> = ...: the value goes through a variable of that type
       const tmp = this.temp();
-      stmts.push({ kind: 'Let', mutable: false, name: tmp, type, init: value, span: pat.span, unpack: pat.items.length, pattern });
-      pat.items.forEach((item, i) => {
-        const field = { kind: 'Field', target: { kind: 'Ident', name: tmp, span: item.span }, name: String(i), nameSpan: item.span, span: item.span };
-        if (item.items) unpack(item, field, null);
-        else if (item.name !== '_') stmts.push({ kind: 'Let', mutable, name: item.name, type: null, init: field, span: item.span });
-      });
-    };
-    unpack(names, init, type);
+      stmts.push({ kind: 'Let', mutable: false, name: tmp, type, init, span: kw });
+      init = { kind: 'Ident', name: tmp, span: init.span };
+    }
+    stmts.push({ kind: 'LetPattern', pattern, init, else: otherwise, elseSpan, span: kw });
     return { kind: 'Multi', stmts, span: kw };
   }
 
@@ -828,19 +923,74 @@ class Parser {
 
   ifStmt() {
     const t = this.next();
+    if (this.is('let')) return this.ifLet(t);
     const cond = this.condition('if');
     const then = this.block();
-    let otherwise = null;
-    if (this.eat('else')) {
-      if (this.is('if')) otherwise = this.ifStmt();
-      else if (this.is('{')) otherwise = this.block();
-      else throw this.error(`expected '{' or 'if' after 'else', found ${this.describe(this.peek())}`);
+    return { kind: 'If', cond, then, else: this.elseBranch(), span: t };
+  }
+
+  /** else { ... }, else if ..., or nothing. An 'else if let' comes back as a block holding its match. */
+  elseBranch() {
+    if (!this.is('else')) return null;
+    const kw = this.next();
+    if (this.is('if')) {
+      const s = this.ifStmt();
+      return s.kind === 'If' ? s : { kind: 'Block', body: [s], span: kw, endSpan: s.endSpan };
     }
-    return { kind: 'If', cond, then, else: otherwise, span: t };
+    if (this.is('{')) return this.block();
+    throw this.error(`expected '{' or 'if' after 'else', found ${this.describe(this.peek())}`);
+  }
+
+  /** The pattern and value of 'if let' and 'while let'. */
+  letCondition(what) {
+    const kw = this.next(); // let
+    const pattern = this.alternatives();
+    if (!this.is('=')) {
+      throw this.error(`expected '=' after the pattern in '${what}', found ${this.describe(this.peek())}`, this.peek(), `it looks like ${what} Some(x) = value { ... }`);
+    }
+    this.next();
+    return { kw, pattern, value: this.condition(what) };
+  }
+
+  /** if let P = value { A } else { B }  is  match value { P => { A }, _ => { B } } */
+  ifLet(t) {
+    const { kw, pattern, value } = this.letCondition('if let');
+    const then = this.block();
+    const otherwise = this.elseBranch();
+    const arms = [
+      { patterns: [pattern], guard: null, body: then, span: pattern.span, arrowSpan: kw },
+      fallbackArm(otherwise ?? { kind: 'Block', body: [], span: then.endSpan, endSpan: then.endSpan }, then.endSpan),
+    ];
+    return { kind: 'Match', scrutinee: value, arms, isStmt: true, sugar: 'if let', span: t, endSpan: (otherwise ?? then).endSpan };
+  }
+
+  /** while let P = value { A }  is  while true { match value { P => { A }, _ => break } } */
+  whileLet(t) {
+    const { kw, pattern, value } = this.letCondition('while let');
+    const body = this.block();
+    const stop = { kind: 'Block', body: [{ kind: 'Break', span: kw }], span: kw, endSpan: kw };
+    const arms = [{ patterns: [pattern], guard: null, body, span: pattern.span, arrowSpan: kw }, fallbackArm(stop, kw)];
+    const m = { kind: 'Match', scrutinee: value, arms, isStmt: true, sugar: 'while let', span: t, endSpan: body.endSpan };
+    return { kind: 'While', cond: { kind: 'Bool', value: true, span: t }, body: { kind: 'Block', body: [m], span: body.span, endSpan: body.endSpan }, span: t };
   }
 
   forStmt() {
     const t = this.next();
+    if (this.is('(')) {
+      // for (a, b) in pairs { }: the loop variable is a hidden tuple, taken apart first thing
+      const names = this.unpackNames();
+      const pattern = this.namesText(names);
+      this.expect('in', "in for loop (for loops look like 'for (a, b) in pairs { }')");
+      const iter = this.expr();
+      if (this.is('..') || this.is('..=')) throw this.error("a range gives ints, which can't be taken apart into names", names.span, 'loop over an array or slice of tuples instead');
+      if (!this.is('{')) throw this.error(`expected '{' after the array to loop over, found ${this.describe(this.peek())}`);
+      const body = this.block();
+      const tmp = this.temp();
+      const stmts = [];
+      this.unpackFrom(names, tmp, false, stmts);
+      body.body.unshift(...stmts);
+      return { kind: 'ForEach', name: tmp, nameSpan: names.span, iter, body, span: t, unpack: names.items.length, pattern };
+    }
     const nameTok = this.ident('a loop variable');
     this.expect('in', "in for loop (for loops look like 'for i in 0..10 { }')");
     const start = this.expr();

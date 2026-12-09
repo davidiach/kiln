@@ -882,14 +882,22 @@ class Checker {
     sym.state = 'done';
   }
 
-  /** let (a, b) = value; or (a, b) = value;  the value must be a tuple of that many. */
-  checkUnpack(s, t) {
+  /**
+   * let (a, b) = value; (a, b) = value; for (a, b) in items:  the value, or
+   * each item, must be a tuple of that many.
+   */
+  checkUnpack(s, t, each = false) {
     if (!s.unpack || t === 'error' || (isTuple(t) && t.fields.length === s.unpack)) return t;
     const sketch = (n) => `(${Array.from({ length: n }, (_, i) => 'abcdefgh'[i] ?? '_').join(', ')})`;
+    const span = each ? s.iter.span : s.init.span;
     if (isTuple(t)) {
-      this.err(`this tuple has ${t.fields.length} elements, but ${s.unpack} names take it apart`, s.init.span, `write a name or _ for each element: ${sketch(t.fields.length)}`);
+      this.err(`${each ? 'each element is a tuple of' : 'this tuple has'} ${t.fields.length}${each ? '' : ' elements'}, but ${s.unpack} names take it apart`, span,
+        `write a name or _ for each element: ${sketch(t.fields.length)}`);
+    } else if (each) {
+      this.err(`each element here is ${article(t)}, which can't be taken apart into ${sketch(s.unpack)}`, span,
+        t === 'int' || t === 'float' ? 'to count the elements as you go, loop over 0..len(items) and index' : undefined);
     } else {
-      this.err(`only a tuple can be taken apart into ${sketch(s.unpack)}, not ${article(t)}`, s.init.span);
+      this.err(`only a tuple can be taken apart into ${sketch(s.unpack)}, not ${article(t)}`, span);
     }
     return 'error';
   }
@@ -1166,8 +1174,9 @@ class Checker {
         } else {
           const t = this.expr(s.iter);
           if (isSlice(t)) elem = t.elem;
-          else if (t !== 'error') this.err(`can't loop over ${article(t)}`, s.iter.span, t === 'int' ? `loop over a range: for ${s.name} in 0..n` : 'loop over an array or a slice');
+          else if (t !== 'error') this.err(`can't loop over ${article(t)}`, s.iter.span, t === 'int' ? `loop over a range: for ${s.unpack ? 'i' : s.name} in 0..n` : 'loop over an array or a slice');
         }
+        elem = this.checkUnpack(s, elem, true);
         this.scopes.push(new Map());
         s.sym = this.declareLocal(s.name, elem, false, true);
         s.itemsLocal = this.declareLocal(`${s.name}.items`, sliceOf(elem === 'error' ? 'int' : elem), false, true);
@@ -2567,7 +2576,18 @@ class Checker {
       const alts = arm.patterns.flatMap(flattenOr);
       if (space) {
         const cx = { arm, node, inAlt: alts.length > 1, top: true };
+        const failedBefore = node.patternError;
+        node.patternError = false;
         const pats = alts.map((p) => this.lowerPattern(p, st, leaves, cx));
+        if (node.patternError) {
+          // The names of a pattern that didn't check still exist: no "unknown name" errors after it.
+          const bound = new Set(arm.bindings.map((x) => x.name));
+          for (const n of alts.flatMap(patternNames)) {
+            if (!bound.has(n.name)) arm.bindings.push({ name: n.name, type: 'error', leaves: [], span: n.span });
+            bound.add(n.name);
+          }
+        }
+        node.patternError ||= failedBefore;
         arm.pat = pats.length === 1 ? pats[0] : { k: 'or', alts: pats };
         arm.cases = mergeIntervals(pats.flatMap((q) => topCases(q, space)));
         const inner = pats.map((q) => patTest(q, st, leaves, true));
@@ -2588,6 +2608,11 @@ class Checker {
       if (!isStruct(st) && node.arms.every((a) => !a.test)) this.checkFlat(node, st);
       else this.checkNested(node, st);
     }
+    const fallback = node.arms.find((a) => a.fallback);
+    if (node.sugar === 'let-else' && !alwaysLeaves(fallback.body)) {
+      this.err(`the 'else' of 'let ... else' must leave: end it with return, break or continue`, fallback.span,
+        "the code after the 'let' uses the names the pattern binds, so it can only run when the pattern matches");
+    }
     if (!asExpr) return 'void';
     if (!node.arms.length || types.includes('error')) return 'error';
     const empty = types.indexOf('void');
@@ -2607,6 +2632,27 @@ class Checker {
     return 'error';
   }
 
+  /**
+   * The `_` arm that if let, while let and let ... else add can never run: say
+   * that the pattern always matches. Returns false for any other arm.
+   */
+  alwaysMatches(node, arm) {
+    if (!arm.fallback) return false;
+    const [msg, hint] = {
+      'if let': ["this pattern always matches, so 'if let' isn't needed", "take the value apart with 'let' instead"],
+      'while let': ["this pattern always matches, so this 'while let' never stops", "loop with 'while true', and stop with 'break'"],
+      'let-else': ["this pattern always matches, so the 'else' never runs", "remove the 'else { ... }'"],
+    }[node.sugar];
+    this.err(msg, node.arms[0].patterns[0].span, hint);
+    return true;
+  }
+
+  /** let P = value; without else, where P doesn't match every value. */
+  mightNotMatch(node, what) {
+    this.err(`this pattern doesn't match ${what}, so 'let' needs an 'else' for when it doesn't`, node.arms[0].patterns[0].span,
+      "add one that leaves: let Some(x) = value else { return; };  or use 'if let' or 'match'");
+  }
+
   /** Reachability and exhaustiveness for a match whose arms are just sets of values of one leaf. */
   checkFlat(node, st) {
     const space = node.space;
@@ -2615,8 +2661,10 @@ class Checker {
       if (!subtract(arm.cases, covered).length) {
         const all = !subtract([space], arm.cases).length;
         const what = describeValues(arm.cases, st);
-        this.err(`this arm can never run: ${all ? 'every value' : listText(what)} ${all || what.length === 1 ? 'is' : 'are'} already handled above`, arm.span,
-          'remove it, or move it above the arm that handles the same values');
+        if (!this.alwaysMatches(node, arm)) {
+          this.err(`this arm can never run: ${all ? 'every value' : listText(what)} ${all || what.length === 1 ? 'is' : 'are'} already handled above`, arm.span,
+            'remove it, or move it above the arm that handles the same values');
+        }
       } else if (!arm.guard) {
         covered = mergeIntervals([...covered, ...arm.cases]);
       }
@@ -2624,6 +2672,10 @@ class Checker {
     const missing = subtract([space], covered);
     if (!missing.length) return;
     const guards = guardNote(node);
+    if (node.sugar === 'let') {
+      const vs = isEnum(st) ? missing.flatMap(([lo, hi]) => st.variants.slice(lo, hi + 1)).map((v) => `${st.name}.${v.name}`) : describeValues(missing, st);
+      return this.mightNotMatch(node, listText(vs));
+    }
     if (isEnum(st)) {
       const vs = missing.flatMap(([lo, hi]) => st.variants.slice(lo, hi + 1));
       const add = vs.slice(0, 3).map((v) => `${variantSketch(v, true)} => ...`).join(', ');
@@ -2646,8 +2698,10 @@ class Checker {
       const rows = [];
       for (const arm of node.arms) {
         if (!ex.witnesses(rows, [arm.pat], [st], 1).length) {
-          this.err(`this arm can never run: everything it matches is already handled above`, arm.span,
-            'remove it, or move it above the arms that handle the same values');
+          if (!this.alwaysMatches(node, arm)) {
+            this.err(`this arm can never run: everything it matches is already handled above`, arm.span,
+              'remove it, or move it above the arms that handle the same values');
+          }
         } else if (!arm.guard) {
           rows.push([arm.pat]);
         }
@@ -2655,6 +2709,7 @@ class Checker {
       const missing = ex.witnesses(rows, [ANY], [st], 6);
       if (!missing.length) return;
       const shown = missing.map((w) => formatPat(w[0], st, true));
+      if (node.sugar === 'let') return this.mightNotMatch(node, listText(missing.length === 6 ? [...shown.slice(0, 5), 'more'] : shown));
       const add = missing.slice(0, 3).map((w) => `${formatPat(w[0], st, false)} => ...`).join(', ');
       this.err(`this match doesn't handle ${listText(missing.length === 6 ? [...shown.slice(0, 5), 'more'] : shown)}`, node.span,
         `add ${add}${missing.length > 3 ? ', ...' : ''}, or _ => ... for everything else${guardNote(node)}`);
@@ -2678,7 +2733,7 @@ class Checker {
       node.patternError = true;
       return ANY;
     };
-    const subject = cx.top ? `this match is on ${isEnum(t) ? t.name : article(t)}` : `this field is ${article(isEnum(t) ? t.name : t)}`;
+    const subject = cx.top ? `${node.sugar ? 'this value is' : 'this match is on'} ${isEnum(t) ? t.name : article(t)}` : `this field is ${article(isEnum(t) ? t.name : t)}`;
     switch (p.kind) {
       case 'PWild':
         return ANY;
@@ -3257,6 +3312,23 @@ export function castValue(v, from, to) {
   if (to === 'int') return from === 'bool' ? (v ? 1 : 0) : satTrunc(v);
   if (to === 'bool') return v !== 0;
   throw new Error(`bad cast ${from} -> ${to}`);
+}
+
+/** Does control never reach the end of this statement: does it always return, break or continue? */
+export function alwaysLeaves(s) {
+  switch (s.kind) {
+    case 'Return':
+    case 'Break':
+    case 'Continue':
+      return true;
+    case 'Block':
+      return s.body.some(alwaysLeaves);
+    case 'If':
+      return !!s.else && alwaysLeaves(s.then) && alwaysLeaves(s.else);
+    case 'Match':
+      return s.arms.length > 0 && s.arms.every((a) => alwaysLeaves(a.body));
+  }
+  return returns(s);
 }
 
 /** Does control never fall off the end of this statement? */

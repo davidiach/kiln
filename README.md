@@ -781,6 +781,40 @@ fn main() {
 
 The [snake](examples/snake.kiln) example turns a direction into a step with `let (dx, dy) = delta(d);`.
 
+### Patterns in if, while, let and for
+
+Patterns aren't only for `match`. When one case matters, `if let` tests for it, `while let` loops while it holds,
+and `let ... else` leaves when it doesn't:
+
+```rust
+if let Some(b) = best { number(294, 7, b, WHITE); }
+
+// take the next turn typed ahead, skipping any that would go back into the neck
+while let Some(d) = turns.pop_front() {
+  if !reverses(d, heading) { heading = d; break; }
+}
+
+fn blocked(c: Cell) -> bool {
+  let Some(i) = find(body, c) else { return false; };   // i exists from here on
+  return i < body.count() - 1;
+}
+
+let Vec2(x, y) = v;              // a pattern that always matches needs no else
+for (name, score) in table { }   // and loops take tuples apart
+```
+
+- **They are matches.** `if let P = v { A } else { B }` is `match v { P => { A }, _ => { B } }`, and `while let` is a
+  `while true` around a match whose other arm is `break`. So any pattern works, including nested ones, ranges and
+  `|`, and they compile to the same code as the match would.
+- **`let ... else`** binds the pattern's names for the rest of the block. Its `else` must leave with `return`,
+  `break` or `continue`, since the code after it needs those names. Without `else` the pattern must always match,
+  like a struct's (`let Vec2(x, y) = v;`); otherwise the error says which values it misses.
+- **Mistakes are caught**: a pattern that always matches in `if let` (use `let`), in `while let` (the loop would never
+  stop) or with an `else` that can never run.
+
+Snake uses all three: `if let` to draw the food and the best score, `while let` for the turns you type ahead, and
+`let ... else` to look for the snake's body in a cell.
+
 ### SIMD vectors
 
 ```rust
@@ -1051,6 +1085,12 @@ A few details I enjoyed:
   `let tuple#1 = v; let a = tuple#1.0; let b = tuple#1.1;` (no name you write can contain `#`, so the temporary can't
   clash with yours), and codegen lets `a` and `b` take over the temporary's locals, since each element is read once.
   `(a, b) = (b, a)` becomes a temporary and two assignments, so the right side is worked out first.
+- **`if let`, `while let` and `let ... else` are matches.** The parser rewrites them, so they need nothing new in
+  the checker or codegen beyond their own error messages. `let P = v else { E }; rest` becomes
+  `match v { P => { rest }, _ => { E } }`: the rest of the block moves inside the arm, which is how the pattern's names
+  stay in scope until the block ends. The checker marks the `_` arm the rewrite adds, so when it can never run the
+  error says the pattern always matches instead of pointing at an arm nobody wrote. A match with one arm and no guard
+  (`let Vec2(x, y) = v;`) binds the names to the value's locals and runs the arm, with no block around it.
 - **Traps know where they came from.** Bounds and division checks call an imported `__trap(site, value)`; the site
   indexes a table the compiler emits, so the runtime can say *which* array, *what* index and *which line*.
 - **Source maps.** Codegen records the Kiln statement behind every instruction. Inlined code keeps the line of the
@@ -1095,7 +1135,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 332 tests: language semantics, structs, enums and match, nested patterns, generics, tuples, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 340 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -1109,7 +1149,8 @@ Kiln is deliberately small. There are no closures (function values are top-level
 interfaces (generics can't say what their types must support), heap allocation, string concatenation or modules;
 arrays are global and fixed-size (slices can point into them, but there's nothing like a growable list). The inliner
 only handles single-expression bodies, and SIMD has no 64-bit integer lanes, so `f64x2` has no bit-casts. Floats
-can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. A generic function's body is only checked
+can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. `if let` can't be chained with other
+conditions (`if let Some(x) = o && x > 3`); nest an `if` inside instead. A generic function's body is only checked
 once something uses it. Tuples have no methods or operator methods of their own (write a struct for that), and
 `+=` can't assign to a tuple of places. Locals are reused at statement granularity, not per
 instruction, and source maps are per statement too, not per expression. Live edits match state by name, so renaming a

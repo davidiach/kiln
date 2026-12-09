@@ -1501,6 +1501,7 @@ class FnGen {
         this.emit('i32.const', 0);
         this.emit('local.set', i);
         const x = this.declare(s.sym);
+        if (s.unpack) this.unpacking.add(s.sym); // for (a, b) in pairs: a and b take over x's locals
         const brk = {};
         const top = {};
         const cont = {};
@@ -1589,12 +1590,16 @@ class FnGen {
     for (const a of arms) for (const l of testLeaves(a.test)) needed.add(l);
     const { locals, temps } = this.scrutinee(node, needed);
     for (const a of arms) for (const b of a.bindings) this.slots.set(b.sym, b.leaves.map((l) => locals[l]));
+    if (!dispatch) {
+      // one arm and no guard: nothing to test or jump over (let Vec2(x, y) = v;)
+      this.armBody(arms[0], node);
+      this.release(...temps);
+      return;
+    }
     const end = {};
     this.open('block', this.blockType(type), end);
-    const table = dispatch ? this.matchTable(node) : null;
-    if (!dispatch) {
-      this.armBody(arms[0], node);
-    } else if (table) {
+    const table = this.matchTable(node);
+    if (table) {
       const labels = arms.map(() => ({}));
       for (let i = arms.length - 1; i >= 0; i--) this.open('block', VOID_BLOCK, labels[i]);
       this.emit('local.get', locals[0]);

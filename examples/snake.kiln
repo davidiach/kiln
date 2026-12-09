@@ -118,11 +118,9 @@ fn ahead(d: Dir) -> Cell {
 // would moving into c end the game?
 fn blocked(c: Cell, growing: bool) -> bool {
   if c.x < 0 || c.x >= COLS || c.y < 0 || c.y >= ROWS { return true; }
-  return match find(body, c) {
-    // the tail moves out of the way this step, unless the snake grows
-    Some(i) => i < body.count() - 1 || growing,
-    None => false,
-  };
+  let Some(i) = find(body, c) else { return false; };
+  // the tail moves out of the way this step, unless the snake grows
+  return i < body.count() - 1 || growing;
 }
 
 // the autopilot: the safe direction that gets closest to the food, if any
@@ -144,12 +142,9 @@ fn choose() -> Option<Dir> {
 fn place_food() {
   for tries in 0..200 {
     let c = Cell((rand() * COLS as float) as int, (rand() * ROWS as float) as int);
-    match find(body, c) {
-      None => {
-        food = Option.Some(c);
-        return;
-      }
-      Some(_) => {}
+    if let None = find(body, c) {
+      food = Option.Some(c);
+      return;
     }
   }
 }
@@ -158,14 +153,14 @@ fn step(t: float) {
   if autopilot {
     heading = choose().unwrap_or(heading);
   } else {
-    // take the next turn typed ahead, unless it would go back into the neck
-    match turns.pop_front() {
-      Some(d) => {
-        let (ax, ay) = delta(d);
-        let (bx, by) = delta(heading);
-        if ax + bx != 0 || ay + by != 0 { heading = d; }
+    // take the next turn typed ahead, skipping any that would go back into the neck
+    while let Some(d) = turns.pop_front() {
+      let (ax, ay) = delta(d);
+      let (bx, by) = delta(heading);
+      if ax + bx != 0 || ay + by != 0 {
+        heading = d;
+        break;
       }
-      None => {}
     }
   }
   let next = ahead(heading);
@@ -226,17 +221,11 @@ fn draw() {
   if autopilot {
     text(122, 7, "AUTOPILOT: PRESS AN ARROW", 0x5f9a50);
   }
-  match best {
-    Some(b) => {
-      text(264, 7, "BEST", 0x9fe870);
-      number(294, 7, b, 0xffffff);
-    }
-    None => {}
+  if let Some(b) = best {
+    text(264, 7, "BEST", 0x9fe870);
+    number(294, 7, b, 0xffffff);
   }
-  match food {
-    Some(c) => circle(c.x * SIZE + 5, TOP + c.y * SIZE + 5, 3, 0xff5a4a),
-    None => {}
-  }
+  if let Some(c) = food { circle(c.x * SIZE + 5, TOP + c.y * SIZE + 5, 3, 0xff5a4a); }
   let n = body.count();
   for i in 0..n {
     let c = body.at(i);
