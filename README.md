@@ -234,10 +234,11 @@ fn find<Cell>(r: Ring<Cell>, x: Cell) -> Option<int>
 fn C2.*(self, o: C2) -> C2
 ```
 
-That works for variables, parameters, constants, globals and arrays, wherever they're declared or used; for
-functions, methods and built-ins at each call (a built-in shows the overload it picked: `min(1, 2)` is
-`fn min(int, int) -> int`); for fields, tuple elements and vector lanes; for struct and enum names, variants in values
-and in patterns, and for an operator defined in an `impl` where it's used. Inside a generic, a name can have a
+That works for every name in your program but a generic's own `<T>`: variables, parameters, constants, globals and
+arrays, wherever they're declared or used; functions, methods and built-ins at each call (a built-in shows the types it
+was used with: `min(1, 2)` is `fn min(int, int) -> int`, and `print(n, "x")` is `fn print(int, str)`); fields, tuple
+elements and vector lanes; struct and enum names, variants in values and in patterns, and an operator defined in an
+`impl` where it's used. Inside a generic, `T` says what it stands for (`type T = Cell`). Inside a generic, a name can have a
 different type in each copy the program uses, so the tip lists them all:
 
 ```
@@ -1174,7 +1175,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 349 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers and go to definition, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 351 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers and go to definition, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```

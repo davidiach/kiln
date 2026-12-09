@@ -200,6 +200,41 @@ fn main() {
   assert.equal(defAt(r, code, '|rect('), null);
 });
 
+test('built-ins that take any type, type parameters, and type names before a dot', () => {
+  const code = `enum Shape { Dot, Circle(r: float) }
+struct Box<T> { v: T }
+impl<T> Box<T> {
+  fn make(v: T) -> Box<T> { return Box(v); }
+}
+impl Shape {
+  fn unit() -> Shape { return Shape.Circle(1.0); }
+}
+var xs: [int; 3];
+fn main() {
+  let b = Box.make(2.5);
+  let s = Shape.unit();
+  let d = Shape.Dot;
+  print(len(xs), len("hi"), select(true, 1, 2), b.v, s, d);
+}`;
+  const r = compile(code, { hovers: true });
+  assert.ok(r.ok, r.errors?.map((e) => e.message).join('\n'));
+  const at = (where) => hoverAt(r, code, where);
+  assert.equal(at('|print('), 'fn print(int, int, int, float, Shape, Shape)    (built in)');
+  assert.equal(at('|len(xs)'), 'fn len([int; 3]) -> int    (built in)');
+  assert.equal(at('|len("hi")'), 'fn len(str) -> int    (built in)');
+  assert.equal(at('|select('), 'fn select(bool, int, int) -> int    (built in)');
+  assert.equal(at('{ v: |T }'), 'type T = float');
+  assert.equal(at('make(v: |T)'), 'type T = float');
+  assert.equal(at('impl |Shape'), 'enum Shape { Dot, Circle(r: float) }');
+  assert.equal(at('impl<T> |Box'), 'struct Box<T> { v: T }');
+  assert.equal(defAt(r, code, 'impl<T> |Box'), '2: struct |Box<T> { v: T }');
+  assert.equal(at('= |Box.make'), 'struct Box<float> { v: float }');
+  assert.equal(at('= |Shape.unit'), 'enum Shape { Dot, Circle(r: float) }');
+  assert.equal(at('return |Shape.Circle'), 'enum Shape { Dot, Circle(r: float) }');
+  assert.equal(at('= |Shape.Dot'), 'enum Shape { Dot, Circle(r: float) }');
+  assert.equal(at('Circle(|r: float'), 'field Shape.Circle.r: float');
+});
+
 test('the highlighter marks a name and its uses without losing its colors', () => {
   const code = 'let x = 1;\nprint(x);';
   const html = highlightKiln(code, [[4, 5, 'use def'], [17, 18, 'use'], [11, 16, 'link']]);
@@ -250,4 +285,22 @@ test('in every example, each hover covers a name in your code', () => {
     total += r.hovers.length;
   }
   assert.ok(total > 2000, `${total} hovers`);
+});
+
+test('in every example, every name has a tip, except where a type parameter is declared', () => {
+  const dir = new URL('../examples/', import.meta.url);
+  const words = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*")|\b(\d[\w.]*)|([A-Za-z_]\w*)/g;
+  const keywords = new Set('fn let var const if else while for in break continue return true false as export struct enum impl match self int float bool str f32x4 i32x4 boolx4 f64x2 boolx2 _'.split(' '));
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.kiln'))) {
+    const code = readFileSync(new URL(f, dir), 'utf8');
+    const r = compile(code, { hovers: true });
+    const covered = new Uint8Array(code.length);
+    for (const h of r.hovers) covered.fill(1, h.start, h.end);
+    const params = new Set([...code.matchAll(/(?:(?:struct|enum|fn)\s+\w+|impl)<([^>]+)>/g)].flatMap((m) => m[1].split(',').map((x) => x.trim())));
+    for (const m of code.matchAll(words)) {
+      const name = m[4];
+      if (!name || keywords.has(name) || covered[m.index]) continue;
+      assert.ok(params.has(name), `${f}:${code.slice(0, m.index).split('\n').length}: '${name}' has no tip`);
+    }
+  }
 });

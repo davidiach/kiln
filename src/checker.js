@@ -646,7 +646,9 @@ class Checker {
         this.err(`'${node.name}' is a type parameter, so it takes no type arguments`, node.span);
         return 'error';
       }
-      return this.typeEnv.get(node.name);
+      const bound = this.typeEnv.get(node.name);
+      this.hover(node.span, () => `type ${node.name} = ${bound}`);
+      return bound;
     }
     if (SCALARS.includes(node.name) || isVector(node.name)) {
       if (node.args) this.err(`'${node.name}' takes no type arguments`, node.span);
@@ -766,14 +768,18 @@ class Checker {
         if (seen.has(v.name)) this.err(`variant '${v.name}' is declared twice`, v.span);
         seen.add(v.name);
         const names = new Set();
+        const G = E.template;
         const fields = v.fields.map((f) => {
           if (!f.unnamed && names.has(f.name)) this.err(`field '${f.name}' is declared twice`, f.span);
           names.add(f.name);
-          return { name: f.name, type: this.valueType(f.type, 'enum'), unnamed: !!f.unnamed };
+          const field = { name: f.name, type: this.valueType(f.type, 'enum'), unnamed: !!f.unnamed };
+          if (!f.unnamed) {
+            this.hover(f.span, () => (G ? `field ${G.name}<${G.typeParams.join(', ')}>.${v.name}.${f.name}: ${typeText(f.type)}` : `field ${E.name}.${v.name}.${f.name}: ${field.type}`), f.span);
+          }
+          return field;
         });
         const variant = { name: v.name, fields, span: v.span };
         E.variants.push(variant);
-        const G = E.template;
         this.hover(v.span, () => (G ? `${G.name}<${G.typeParams.join(', ')}>.${variantText(v)}` : `${E.name}.${this.variantShape(variant)}`), v.span);
       }
     });
@@ -794,6 +800,7 @@ class Checker {
       }
       return;
     }
+    this.hover(item.targetSpan, () => this.typeDef(S), this.defOf(S));
     if (S.generic || item.typeParams || item.targetArgs) {
       this.declareGenericImpl(S, item, origin);
       return;
@@ -2113,6 +2120,7 @@ class Checker {
     if (!args) return 'error';
     const inst = this.instance(G, args, r.span);
     if (inst === 'error' || inst.state !== 'done') return 'error';
+    this.qualifierHover(r, inst);
     if (v) return this.variantCtor(e, inst, inst.variants.find((x) => x.name === v.name), types);
     const m = inst.methods.get(e.name);
     e.callee = `${inst.name}.${e.name}`;
@@ -2205,9 +2213,14 @@ class Checker {
       this.hover(e.calleeSpan, () => this.fnText(sym), this.defOf(sym));
       return sym.ret;
     }
-    if (name === 'print') return this.printCall(e);
-    if (name === 'select') return this.selectCall(e);
-    if (name === 'len') return this.lenCall(e);
+    if (name === 'print' || name === 'select' || name === 'len') {
+      const t = name === 'print' ? this.printCall(e) : name === 'select' ? this.selectCall(e) : this.lenCall(e);
+      if (t !== 'error') {
+        const args = e.args.map((a) => (e.lenOf && a.kind === 'Ident' ? `[${e.lenOf.elem}; ${e.lenOf.size}]` : `${a.type}`));
+        this.hover(e.calleeSpan, () => `fn ${signatureText(name, args, t)}    (built in)`);
+      }
+      return t;
+    }
     if (name in INTRINSICS) return this.intrinsicCall(e, INTRINSICS[name]);
     // "__" imports are internal: only the prelude may call them directly.
     if (name in IMPORTS && (!name.startsWith('__') || this.origin === 'prelude')) {
@@ -2280,7 +2293,14 @@ class Checker {
     this.checkArgs(e, v.fields.map((f) => f.type), signatureText(e.callee, v.fields.map((f) => (f.unnamed ? `${f.type}` : `${f.name}: ${f.type}`)), E.name), types);
     e.variant = { E, v };
     this.hover(e.nameSpan, () => `${E.name}.${this.variantShape(v)}`, this.variantDef(E, v.name));
+    this.qualifierHover(e.receiver, E);
     return E;
+  }
+
+  /** The 'Shape' in Shape.Circle(...): the enum. */
+  qualifierHover(q, E) {
+    if (q?.kind !== 'Ident') return;
+    this.hover({ ...q.span, end: q.span.start + q.name.length }, () => this.typeDef(E), this.defOf(E));
   }
 
   /** Enum.Variant for a variant without fields. */
@@ -2304,6 +2324,7 @@ class Checker {
     }
     e.variant = { E, v };
     this.hover(e.nameSpan, () => `${E.name}.${v.name}`, this.variantDef(E, v.name));
+    this.qualifierHover(e.target, E);
     return E;
   }
 
@@ -2355,6 +2376,7 @@ class Checker {
         if (v) return this.variantCtor(e, S, v);
       }
       if (S && (S.kind === 'struct' || S.kind === 'enum')) {
+        this.qualifierHover(r, S);
         e.callee = `${S.name}.${e.name}`;
         const m = S.methods.get(e.name);
         if (!m) {
