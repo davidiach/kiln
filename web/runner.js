@@ -9,7 +9,7 @@ const START_LIMIT_MS = 10000;
 const FRAME_LIMIT_MS = 3000;
 
 export class Runner {
-  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState, onSwap, onSnapshot, onProfile }) {
+  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState, onSwap, onSnapshot, onProfile, onTimeline }) {
     this.audio = audio;
     this.canvas = canvas;
     this.width = width;
@@ -33,6 +33,13 @@ export class Runner {
     this.wantProfile = false;
     // Called with the RGBA pixels of every frame shown, while set (the GIF recorder).
     this.onPixels = null;
+    // Pausing and rewinding: while paused no frames run, and the worker can
+    // show any frame of its history. `timeline` is { first, cur, last, t, tLast }.
+    this.onTimeline = onTimeline;
+    this.paused = false;
+    this.timeline = null;
+    this.queue = []; // pause, seek and resume messages waiting for the worker
+    this.lastT = 0; // the time of the last frame that ran
     this.lastProfile = 0;
     // `clicked` and `tapped` latch presses until a frame has seen them, so a
     // click or key tap shorter than one frame still reaches the program.
@@ -65,6 +72,7 @@ export class Runner {
     this.audio?.reset();
     this.stats = { startedAt: performance.now(), sounds: 0, maxSounds: 0 };
     if (resetTime) this.t0 = performance.now();
+    this.unpause();
     this.program = this.programOf(compiled);
     this.hasFrame = false;
     this.ready = false;
@@ -82,7 +90,7 @@ export class Runner {
    * there is nothing running to take it over: start() it instead.
    */
   swap(compiled) {
-    if (!this.worker || !this.ready || this.state !== 'running' || !compiled.state || !this.program.state) return false;
+    if (!this.worker || !this.ready || (this.state !== 'running' && this.state !== 'paused') || !compiled.state || !this.program.state) return false;
     this.pendingSwap = this.programOf(compiled);
     return true;
   }
@@ -102,8 +110,45 @@ export class Runner {
 
   stop() {
     this.kill();
+    this.unpause();
     this.audio?.reset();
     this.setState('stopped');
+  }
+
+  /** Stop running frames; the worker keeps the history to rewind through. */
+  pause() {
+    if (this.state !== 'running' || !this.worker || !this.ready || !(this.hasFrame || this.hasAudio)) return false;
+    this.paused = true;
+    this.audio?.reset();
+    this.queue.push({ type: 'pause' });
+    this.setState('paused');
+    return true;
+  }
+
+  /** Show frame `frame` of the history (while paused). */
+  seek(frame) {
+    if (!this.paused) return;
+    this.queue = this.queue.filter((m) => m.type !== 'seek'); // only the latest matters
+    this.queue.push({ type: 'seek', frame });
+  }
+
+  /** Go on from the frame shown; the clock picks up at its time. */
+  resume() {
+    if (!this.paused) return;
+    this.queue = this.queue.filter((m) => m.type !== 'seek');
+    this.queue.push({ type: 'resume' });
+    this.paused = false;
+    this.timeline = null;
+    this.onTimeline?.(null);
+    this.setState('running', { fps: this.fps });
+  }
+
+  unpause() {
+    const was = this.paused || this.timeline;
+    this.paused = false;
+    this.timeline = null;
+    this.queue = [];
+    if (was) this.onTimeline?.(null);
   }
 
   /** Wall-clock seconds since the current program was (re)started. */
@@ -192,12 +237,27 @@ export class Runner {
       this.hasFrame = msg.hasFrame;
       this.hasAudio = msg.hasAudio;
       this.onSwap?.(msg.report);
+      if (this.paused && msg.at) {
+        this.timeline = msg.at;
+        this.onTimeline?.(msg.at);
+      }
       if (!msg.hasFrame && !msg.hasAudio) {
         this.kill();
         this.setState('done');
       }
     } else if (msg.type === 'frame') {
       this.frames++;
+      this.lastT = msg.t;
+    } else if (msg.type === 'paused' || msg.type === 'seeked') {
+      if (this.paused) {
+        this.timeline = msg.at;
+        this.onTimeline?.(msg.at);
+      }
+    } else if (msg.type === 'resumed') {
+      // the next frame comes one frame after the one shown, wherever the clock was
+      const t = msg.at?.t ?? this.lastT;
+      this.t0 = performance.now() - t * 1000 - 1000 / 60;
+      this.audio?.reset();
     } else if (msg.type === 'error') {
       this.fail(msg);
     }
@@ -205,6 +265,7 @@ export class Runner {
 
   fail(err) {
     this.kill();
+    this.unpause();
     this.audio?.reset();
     this.onError?.(err);
     this.setState('error');
@@ -240,12 +301,15 @@ export class Runner {
         this.worker.postMessage({ type: 'rate', rate });
       }
     }
+    if (this.worker && this.ready && this.queue.length && !this.busy) {
+      this.send(this.queue.shift(), FRAME_LIMIT_MS);
+    }
     if (this.worker && this.ready && this.pendingSwap && !this.busy) {
       this.program = this.pendingSwap;
       this.pendingSwap = null;
-      this.send({ type: 'swap', t: this.now(), program: this.program, input: this.inputMessage() }, FRAME_LIMIT_MS);
+      this.send({ type: 'swap', t: this.now(), program: this.program, input: this.inputMessage(), paused: this.paused }, FRAME_LIMIT_MS);
     }
-    if (this.worker && this.ready && (this.hasFrame || this.hasAudio) && !this.busy) {
+    if (this.worker && this.ready && !this.paused && (this.hasFrame || this.hasAudio) && !this.busy) {
       const peek = (this.wantSnapshots && now - this.lastSnapshot > 200) || this.pokes.length > 0;
       if (peek) this.lastSnapshot = now;
       const profile = this.wantProfile && now - this.lastProfile > 500;

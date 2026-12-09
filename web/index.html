@@ -53,8 +53,17 @@
       <span id="runstate" class="runstate">idle</span>
       <span id="swapnote" class="swapnote" role="status"></span>
       <span id="stats" class="stats"></span>
-      <button id="record" class="rec-btn" aria-pressed="false"></button>
-      <button id="sound" class="sound-btn" aria-pressed="false" title="Sound"></button>
+      <span class="screen-tools">
+        <button id="pause" class="tool-btn" aria-pressed="false" disabled></button>
+        <button id="record" class="rec-btn" aria-pressed="false"></button>
+        <button id="sound" class="sound-btn" aria-pressed="false" title="Sound"></button>
+      </span>
+    </div>
+    <div class="timeline" id="timeline" hidden>
+      <button id="step-back" class="tl-step" title="One frame back" aria-label="One frame back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12 3v10L5 8z"/><rect x="3" y="3" width="2" height="10"/></svg></button>
+      <input type="range" id="scrub" min="0" max="0" step="1" value="0" aria-label="Frame to show">
+      <button id="step-fwd" class="tl-step" title="One frame forward" aria-label="One frame forward"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3v10l7-5z"/><rect x="11" y="3" width="2" height="10"/></svg></button>
+      <span id="tl-label" class="tl-label" aria-live="polite"></span>
     </div>
     <div class="tabs" role="tablist">
       <button role="tab" data-tab="console" aria-selected="true">Console</button>
@@ -200,7 +209,7 @@ match n { 0 =&gt; a(); 1..=9 =&gt; b(); _ =&gt; {} }</pre>
           <dt>Other</dt><dd>select(cond, a, b) · len(array, slice or string) · PI · TAU</dd>
         </dl>
         <h3>Keys</h3>
-        <p><kbd>Ctrl</kbd>+<kbd>Enter</kbd> runs from the start · <kbd>Ctrl</kbd>+<kbd>/</kbd> comments lines · click the screen to give it the keyboard · <b>GIF</b> records the screen until you press it again · <b>Export</b> downloads a web page that plays the program on its own.</p>
+        <p><kbd>Ctrl</kbd>+<kbd>Enter</kbd> runs from the start · <kbd>Ctrl</kbd>+<kbd>/</kbd> comments lines · click the screen to give it the keyboard · <b>Pause</b> stops the clock: then drag the slider or press <kbd>←</kbd> <kbd>→</kbd> to go back and forth through the last 20 seconds, frame by frame, and edit the code to redraw the frame shown · <b>GIF</b> records the screen until you press it again · <b>Export</b> downloads a web page that plays the program on its own.</p>
       </div>
     </div>
   </section>

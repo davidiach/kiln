@@ -60,6 +60,7 @@ const runner = new Runner({
   onSwap: showSwap,
   onSnapshot: showSnapshot,
   onProfile: showProfile,
+  onTimeline: showTimeline,
 });
 
 $('#keep').checked = store.get('kiln.keep') !== '0';
@@ -239,8 +240,10 @@ function showState({ state, fps }) {
     done: 'finished',
     stopped: 'stopped',
     error: 'runtime error',
+    paused: 'paused',
   };
   el.textContent = labels[state] ?? state;
+  showPause();
   if (activeTab === 'state' && state !== 'running') renderState(); // values stop being editable
 }
 
@@ -376,6 +379,65 @@ $('#sound').addEventListener('click', () => {
   store.set('kiln.muted', audio.muted ? '1' : '0');
 });
 showSound();
+
+// ------------------------------------------------------------- pause and rewind
+
+const PAUSE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3" width="3" height="10" rx="0.5"/><rect x="9.5" y="3" width="3" height="10" rx="0.5"/></svg>';
+const PLAY_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>';
+let seekingTo = null; // the frame last asked for, until the worker shows it
+let focusScrub = false;
+
+function showPause() {
+  const b = $('#pause');
+  const paused = runner.paused;
+  b.innerHTML = paused ? `${PLAY_ICON}Resume` : `${PAUSE_ICON}Pause`;
+  b.setAttribute('aria-pressed', String(paused));
+  b.disabled = !paused && !(runner.state === 'running' && (runner.hasFrame || runner.hasAudio));
+  b.title = paused ? 'Go on from the frame shown; later frames are dropped' : 'Pause, then step or drag back through the last 20 seconds';
+}
+
+/** The timeline under the screen while paused: { first, cur, last, t, tLast }, or null. */
+function showTimeline(at) {
+  $('#timeline').hidden = !at;
+  showPause();
+  if (!at) {
+    seekingTo = null;
+    return;
+  }
+  const s = $('#scrub');
+  s.min = at.first;
+  s.max = at.last;
+  if (seekingTo === null || seekingTo === at.cur) {
+    s.value = at.cur; // don't pull the slider back to an older frame while it's being dragged
+    seekingTo = null;
+  }
+  const back = at.t - at.tLast;
+  $('#tl-label').textContent = at.cur === at.last ? `frame ${at.cur} · latest` : `frame ${at.cur} · \u2212${(-back).toFixed(2)} s`;
+  $('#step-back').disabled = at.cur <= at.first;
+  $('#step-fwd').disabled = at.cur >= at.last;
+  if (focusScrub) {
+    focusScrub = false;
+    s.focus();
+  }
+}
+
+function seekTo(frame) {
+  const at = runner.timeline;
+  if (!at) return;
+  frame = Math.max(at.first, Math.min(at.last, frame));
+  seekingTo = frame;
+  runner.seek(frame);
+}
+
+$('#pause').addEventListener('click', () => {
+  if (runner.paused) runner.resume();
+  else focusScrub = runner.pause(); // then the arrow keys step through frames
+  showPause();
+});
+$('#scrub').addEventListener('input', () => seekTo(Number($('#scrub').value)));
+$('#step-back').addEventListener('click', () => seekTo((seekingTo ?? runner.timeline?.cur ?? 0) - 1));
+$('#step-fwd').addEventListener('click', () => seekTo((seekingTo ?? runner.timeline?.cur ?? 0) + 1));
+showPause();
 
 // ------------------------------------------------------------- recording
 

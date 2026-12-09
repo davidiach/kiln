@@ -333,9 +333,10 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .swapnote { color: var(--cobalt); opacity: 0; transition: opacity 0.6s; cursor: help; }
 .swapnote:empty { display: none; }
 .swapnote.show { opacity: 1; transition: none; }
+.screen-tools { margin-left: auto; display: flex; gap: 6px; }
 .sound-btn,
-.rec-btn {
-  margin-left: auto;
+.rec-btn,
+.tool-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -354,7 +355,36 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .sound-btn svg .wave { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 .sound-btn[data-state='on'] { color: var(--ink); }
 .sound-btn[data-wanted='true'] { color: var(--ember); border-color: var(--ember); font-weight: 600; }
-.rec-btn + .sound-btn { margin-left: 0; }
+.tool-btn svg { width: 13px; height: 13px; fill: currentColor; }
+.tool-btn[aria-pressed='true'] { color: var(--cobalt); border-color: var(--cobalt); font-weight: 600; }
+.tool-btn:disabled { opacity: 0.5; cursor: default; }
+.runstate.paused::before { background: var(--cobalt); }
+.timeline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--cobalt) 7%, transparent);
+  font-size: 13px;
+  color: var(--muted);
+}
+.timeline input[type='range'] { flex: 1; min-width: 80px; accent-color: var(--cobalt); border-radius: 6px; }
+.tl-step {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink);
+  cursor: pointer;
+}
+.tl-step:disabled { opacity: 0.4; cursor: default; }
+.tl-step svg { width: 12px; height: 12px; fill: currentColor; }
+.tl-label { font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 15ch; text-align: right; }
 .rec-btn { font-variant-numeric: tabular-nums; }
 .rec-btn svg { width: 16px; height: 16px; fill: currentColor; }
 .rec-btn[data-on='true'] { color: var(--err); border-color: var(--err); font-weight: 600; }
@@ -372,6 +402,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   color: var(--muted);
   font-weight: 500;
   white-space: nowrap;
+  flex: none;
 }
 .tabs button[aria-selected='true'] { color: var(--ink); border-bottom-color: var(--cobalt); }
 .tab-body { flex: 1; min-height: 0; position: relative; }

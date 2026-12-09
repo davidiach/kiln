@@ -1,7 +1,7 @@
 // Runs a compiled Kiln program and reports back through `post`.
 // Used inside a Web Worker, or directly on the main thread as a fallback.
 
-import { instantiate, explainError, transferState, inspectState, pokeState, takeProfile } from '../src/runtime.js';
+import { instantiate, explainError, transferState, inspectState, pokeState, takeProfile, seededRandom, saveState, loadState } from '../src/runtime.js';
 import { MAX_SOUNDS_PER_FRAME } from '../src/sound.js';
 
 const MAX_LINES = 400;
@@ -11,17 +11,26 @@ const MAX_LINES = 400;
 export const AUDIO_LEAD = 0.12; // seconds computed ahead of the frame's time
 const MAX_AUDIO_CHUNK = 0.25; // seconds in one message, at most
 
+// Rewinding: the state is saved every KEY_EVERY frames, and every frame's
+// time and input is logged, so any frame in the last HISTORY can be rebuilt
+// by loading the save before it and running the frames in between again.
+// rand() is seeded, and its state is saved too, so they come out the same.
+export const KEY_EVERY = 30;
+export const HISTORY = 20 * 60; // frames
+
 export function createHost(post) {
   let inst = null;
   let lines = [];
   let dropped = 0;
   let sounds = [];
   const sound = (ev) => {
-    if (sounds.length < MAX_SOUNDS_PER_FRAME) sounds.push(ev);
+    if (!replaying && sounds.length < MAX_SOUNDS_PER_FRAME) sounds.push(ev);
   };
   const input = { mouseX: 160, mouseY: 120, mouseDown: false, keys: new Set() };
   let audioRate = 48000;
   let audioEnd = 0; // program time up to which audio has been computed
+  const random = seededRandom((Math.random() * 2 ** 32) | 0);
+  let replaying = false; // frames run again while rewinding print and play nothing
 
   /** The next chunk of the program's audio: up to AUDIO_LEAD ahead of `t`. */
   const audioChunk = (t) => {
@@ -36,6 +45,7 @@ export function createHost(post) {
   };
 
   const print = (line) => {
+    if (replaying) return;
     lines.push(line);
     if (lines.length > MAX_LINES) {
       lines.shift();
@@ -99,17 +109,108 @@ export function createHost(post) {
     const err = explainError(e);
     post({ type: 'error', message: err.message, line: err.line, ...flush() });
     inst = null;
+    history = null;
   };
 
+  // ----------------------------------------------------------- history
+  // Frame n is the state after n frames; frame `first` (0 right after main)
+  // is the oldest one kept. log[n - first - 1] is what frame n ran with.
+  // Only programs compiled with { exportState: true } can be rewound.
+  // While paused, `between` holds saves of the frames a seek ran through after
+  // a save (up to the next one), so stepping back through them re-runs one frame
+  // each instead of up to KEY_EVERY.
+  let history = null; // { first, cur, last, keys: [{ n, saved, random, audioEnd }], between, betweenFrom, log: [{ t, input, pokes, rate }], t0 }
+  let replayed = 0; // frames run again, for the tests
+  const snap = (n, prev) => ({ n, saved: saveState(inst, prev?.saved), random: random.state(), audioEnd });
+  const keyframe = (n) => snap(n, history?.keys.at(-1));
+  const startHistory = (n, t) => {
+    history = null;
+    if (!inst.compiled.state) return;
+    history = { first: n, cur: n, last: n, keys: [], between: [], betweenFrom: n, log: [], t0: t };
+    history.keys.push(keyframe(n));
+  };
+  const timeOf = (n) => (n === history.first ? history.t0 : history.log[n - history.first - 1].t);
+  /** After a frame ran live: log it, save every KEY_EVERY frames, forget what's too old. */
+  const recordFrame = (t, pokes) => {
+    if (!history) return;
+    const h = history;
+    h.log.push({ t, input: { mouseX: input.mouseX, mouseY: input.mouseY, mouseDown: input.mouseDown, keys: [...input.keys] }, pokes, rate: audioRate });
+    h.cur = ++h.last;
+    if (h.last % KEY_EVERY === 0) h.keys.push(keyframe(h.last));
+    // the oldest save goes once the next one is far enough back by itself
+    while (h.keys.length > 1 && h.last - h.keys[1].n >= HISTORY) {
+      const next = h.keys[1].n;
+      h.t0 = h.log[next - h.first - 1].t;
+      h.log.splice(0, next - h.first);
+      h.keys.shift();
+      h.first = next;
+    }
+  };
+  /** Run logged frame n again, from frame n - 1. */
+  const replay = (n) => {
+    replayed++;
+    const e = history.log[n - history.first - 1];
+    setInput(e.input);
+    for (const p of e.pokes) pokeState(inst, p.name, p.value);
+    inst.frame(e.t);
+    const live = audioRate;
+    audioRate = e.rate;
+    audioChunk(e.t);
+    audioRate = live;
+  };
+  /** Rebuild frame n: from the frame shown now if it's on the way, else from the nearest save before it. */
+  const seek = (n) => {
+    const h = history;
+    n = Math.max(h.first, Math.min(h.last, n));
+    let key = null;
+    for (const k of h.keys) if (k.n <= n) key = k;
+    if (h.betweenFrom !== key.n) {
+      h.between = []; // only the stretch after one save is kept
+      h.betweenFrom = key.n;
+    }
+    const next = h.keys[h.keys.indexOf(key) + 1]?.n ?? Infinity;
+    let from = key;
+    for (const b of h.between) if (b.n <= n) from = b;
+    const live = { ...input };
+    replaying = true;
+    try {
+      if (!(h.cur <= n && h.cur >= from.n)) {
+        loadState(inst, from.saved);
+        random.setState(from.random);
+        audioEnd = from.audioEnd;
+        h.cur = from.n;
+      }
+      while (h.cur < n) {
+        replay(++h.cur);
+        const b = h.between;
+        if (h.cur < next && h.cur > (b.at(-1)?.n ?? key.n)) b.push(snap(h.cur, b.at(-1) ?? key));
+      }
+    } finally {
+      replaying = false;
+      Object.assign(input, live);
+    }
+  };
+  const where = () => (history ? { first: history.first, cur: history.cur, last: history.last, t: timeOf(history.cur), tLast: timeOf(history.last) } : null);
+
   return {
+    /** What the history holds: its saves' bytes (pages that didn't change between saves are shared, so they
+     * count once), and how many frames seeking has run again so far. */
+    historyStats() {
+      const saves = history ? [...history.keys, ...history.between] : [];
+      let bytes = 0;
+      for (const p of new Set(saves.flatMap((k) => k.saved.pages))) bytes += p.byteLength;
+      return { bytes, saves: saves.length, replayed };
+    },
     async handle(msg) {
       if (msg.type === 'start') {
         try {
           setInput(msg.input);
           if (msg.sampleRate) audioRate = msg.sampleRate;
           audioEnd = msg.t;
-          inst = await instantiate(msg.program, { print, input, sound, startTime: msg.t, sampleRate: audioRate });
+          random.setState(msg.seed ?? (Math.random() * 2 ** 32) | 0);
+          inst = await instantiate(msg.program, { print, input, sound, random, startTime: msg.t, sampleRate: audioRate });
           inst.main();
+          startHistory(0, msg.t);
           const profiled = mainProfile();
           const px = pixels();
           const audio = audioChunk(msg.t);
@@ -123,11 +224,13 @@ export function createHost(post) {
         try {
           setInput(msg.input);
           // Values typed into the State tab take effect before the frame.
-          const pokeErrors = (msg.pokes ?? []).map((p) => pokeState(inst, p.name, p.value)).filter(Boolean);
+          const pokes = msg.pokes ?? [];
+          const pokeErrors = pokes.map((p) => pokeState(inst, p.name, p.value)).filter(Boolean);
           inst.frame(msg.t);
           const px = pixels();
           const audio = audioChunk(msg.t);
           addProfile(); // the frame and the audio computed for it
+          recordFrame(msg.t, pokes);
           const transfer = [px?.buffer, audio?.samples.buffer].filter(Boolean);
           const state = msg.peek ? snapshot() : undefined;
           const profiled = msg.profile ? takeFrames() : undefined;
@@ -138,16 +241,67 @@ export function createHost(post) {
       } else if (msg.type === 'swap' && inst) {
         // Live reload: the new version takes over the running program's state
         // instead of starting again from main().
+        // While paused, the frame on screen is drawn again by the new version,
+        // from the frame before it, so an edit shows right away.
         try {
-          setInput(msg.input);
-          const next = await instantiate(msg.program, { print, input, sound, startTime: msg.t, sampleRate: audioRate });
+          const h = history;
+          const n = h ? h.cur : 0;
+          let redo = null;
+          if (msg.paused && h && n > h.first) {
+            seek(n - 1);
+            redo = h.log[n - h.first - 1];
+          }
+          const t = h ? timeOf(redo ? n - 1 : n) : msg.t;
+          if (!msg.paused) setInput(msg.input);
+          const next = await instantiate(msg.program, { print, input, sound, random, startTime: t, sampleRate: audioRate });
           const report = transferState(inst, next);
           inst = next;
           resetProfile();
-          post({ type: 'swapped', t: msg.t, report, state: snapshot(), hasFrame: inst.hasFrame, hasAudio: inst.hasAudio, hasScreen: inst.hasScreen, ...flush() });
+          startHistory(redo ? n - 1 : n, t);
+          let px;
+          if (redo) {
+            const live = { ...input };
+            replaying = true;
+            try {
+              setInput(redo.input);
+              for (const p of redo.pokes) pokeState(inst, p.name, p.value);
+              inst.frame(redo.t);
+              audioChunk(redo.t);
+              recordFrame(redo.t, redo.pokes);
+            } finally {
+              replaying = false;
+              Object.assign(input, live);
+            }
+          }
+          if (msg.paused) px = pixels();
+          post({ type: 'swapped', t: msg.t, report, state: snapshot(), at: where(), pixels: px, hasFrame: inst.hasFrame, hasAudio: inst.hasAudio, hasScreen: inst.hasScreen, ...flush() }, px ? [px.buffer] : []);
         } catch (e) {
           fail(e);
         }
+      } else if (msg.type === 'pause') {
+        post({ type: 'paused', at: where() });
+      } else if (msg.type === 'seek') {
+        try {
+          if (inst && history) seek(msg.frame);
+          const px = pixels();
+          post({ type: 'seeked', at: where(), pixels: px, state: inst ? snapshot() : undefined, ...flush() }, px ? [px.buffer] : []);
+        } catch (e) {
+          fail(e);
+        }
+      } else if (msg.type === 'resume') {
+        // Go on from the frame shown: what came after it is gone.
+        const h = history;
+        if (h) {
+          h.log.length = h.cur - h.first;
+          h.keys = h.keys.filter((k) => k.n <= h.cur);
+          h.between = [];
+          h.last = h.cur;
+        }
+        if (profile && inst) {
+          takeProfile(inst);
+          resetProfile();
+        }
+        post({ type: 'resumed', at: where() });
       } else if (msg.type === 'rate') {
         audioRate = msg.rate; // the audio device's rate, known once sound is enabled
       }

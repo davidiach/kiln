@@ -531,6 +531,84 @@ export function transferState(from, to) {
   return report;
 }
 
+// ------------------------------------------------------------- rewinding
+
+/**
+ * A random() whose state can be saved and restored (mulberry32), so a replay
+ * of the same frames draws the same numbers.
+ */
+export function seededRandom(seed = 1) {
+  let s = seed | 0;
+  const next = () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  next.state = () => s;
+  next.setState = (v) => (s = v);
+  return next;
+}
+
+const PAGE = 4096;
+
+/** The exported globals JS can read and write: the mutable ones that aren't vectors. */
+function plainGlobals(inst) {
+  if (!inst.plainGlobals) {
+    inst.plainGlobals = Object.values(inst.exports).filter((e) => {
+      if (!(e instanceof WebAssembly.Global)) return false;
+      try {
+        e.value = e.value; // throws for constants, and for v128, which JS can't read
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  }
+  return inst.plainGlobals;
+}
+
+const samePage = (a, b) => {
+  const x = new Uint32Array(a.buffer, a.byteOffset, PAGE / 4);
+  const y = new Uint32Array(b.buffer, b.byteOffset, PAGE / 4);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+};
+
+/**
+ * Everything a frame can change, so it can be put back: the memory in 4 KB
+ * pages, and the globals (vectors go through memory first). A page that hasn't
+ * changed since `prev` is shared with it, so keeping many of these is cheap.
+ * The program needs { exportState: true }, so that its globals are exported.
+ */
+export function saveState(inst, prev = null) {
+  if (inst.compiled.state?.vectors) {
+    const at = align16(inst.dataEnd);
+    ensure(inst.exports.memory, at + 16 * inst.compiled.state.vectors);
+    inst.exports.__save_v128(at);
+  }
+  const bytes = new Uint8Array(inst.exports.memory.buffer);
+  const pages = [];
+  for (let o = 0, i = 0; o < bytes.length; o += PAGE, i++) {
+    const page = bytes.subarray(o, o + PAGE);
+    const old = prev?.pages[i];
+    pages.push(old && samePage(old, page) ? old : page.slice());
+  }
+  return { pages, size: bytes.length, dataEnd: inst.dataEnd, globals: plainGlobals(inst).map((g) => g.value) };
+}
+
+/** Put back what saveState() saved, into the same instance. */
+export function loadState(inst, saved) {
+  const mem = inst.exports.memory;
+  ensure(mem, saved.size);
+  const bytes = new Uint8Array(mem.buffer);
+  saved.pages.forEach((page, i) => bytes.set(page, i * PAGE));
+  if (bytes.length > saved.size) bytes.fill(0, saved.size); // memory can grow, but not shrink
+  plainGlobals(inst).forEach((g, i) => (g.value = saved.globals[i]));
+  inst.dataEnd = saved.dataEnd;
+  if (inst.compiled.state?.vectors) inst.exports.__load_v128(align16(inst.dataEnd));
+}
+
 // ------------------------------------------------------------- profiling
 
 /**
