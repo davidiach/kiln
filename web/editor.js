@@ -6,7 +6,7 @@
 // go where you're typing (Ctrl+Space opens it).
 
 import { highlightKiln, escapeHtml } from './highlight.js';
-import { completions } from './complete.js';
+import { completions, signatureAt } from './complete.js';
 
 export function createEditor(root, { onChange, onRun, onRename }) {
   root.classList.add('editor');
@@ -386,6 +386,58 @@ export function createEditor(root, { onChange, onRun, onRename }) {
   ta.addEventListener('blur', closeCompletions);
   ta.addEventListener('mousedown', closeCompletions);
 
+  // ---- in a call, the signature of what's called, with the argument being typed in bold
+  const sigTip = document.createElement('div');
+  sigTip.className = 'sig-tip';
+  sigTip.setAttribute('role', 'status');
+  sigTip.hidden = true;
+  root.querySelector('.code').append(sigTip);
+  let sigOpen = false; // opened by typing ( or , and kept while the caret stays in the call
+  let sigKey = '';
+
+  function closeSignature() {
+    sigOpen = false;
+    sigKey = '';
+    sigTip.hidden = true;
+  }
+
+  function updateSignature() {
+    if (!sigOpen) return;
+    const p = ta.selectionStart;
+    const s = p === ta.selectionEnd && !renaming ? signatureAt(ta.value, p, complInfo) : null;
+    if (!s) return closeSignature();
+    const key = `${s.label}|${s.active}|${s.at}`;
+    if (key === sigKey && !sigTip.hidden) return place(s);
+    sigKey = key;
+    const [a, b] = s.params[s.active] ?? [s.label.length, s.label.length];
+    sigTip.innerHTML = `${escapeHtml(s.label.slice(0, a))}<b>${escapeHtml(s.label.slice(a, b))}</b>${escapeHtml(s.label.slice(b))}`;
+    sigTip.hidden = false;
+    place(s);
+  }
+
+  /** Above the caret's line, under the callee's name when it's on that line. */
+  function place(s) {
+    metrics ??= measure();
+    const p = ta.selectionStart;
+    const lineStart = ta.value.lastIndexOf('\n', p - 1) + 1;
+    const line = ta.value.slice(0, p).split('\n').length - 1;
+    const col = (s.at >= lineStart ? s.at : p) - lineStart;
+    let left = metrics.padL + col * metrics.charW - ta.scrollLeft - 6;
+    let top = metrics.padT + line * metrics.lineH - ta.scrollTop - sigTip.offsetHeight - 3;
+    const box = sigTip.parentElement.getBoundingClientRect();
+    // no room above: below the line, unless the list of names is there
+    if (top < 2) {
+      if (compl) return (sigTip.hidden = true);
+      top = metrics.padT + (line + 1) * metrics.lineH - ta.scrollTop + 3;
+    }
+    left = Math.max(4, Math.min(left, box.width - sigTip.offsetWidth - 4));
+    sigTip.style.left = `${left}px`;
+    sigTip.style.top = `${top}px`;
+  }
+
+  ta.addEventListener('blur', closeSignature);
+  document.addEventListener('selectionchange', () => document.activeElement === ta && sigOpen && updateSignature());
+
   ta.addEventListener('input', (e) => {
     hideTip();
     useMarks = [];
@@ -397,10 +449,13 @@ export function createEditor(root, { onChange, onRun, onRename }) {
     if (!accepting && e.inputType === 'insertText' && /^[A-Za-z0-9_.]$/.test(e.data ?? '')) openCompletions();
     else if (compl && e.inputType?.startsWith('delete')) openCompletions();
     else closeCompletions();
+    if (e.inputType === 'insertText' && (e.data === '(' || e.data === ',')) sigOpen = true;
+    updateSignature();
   });
   ta.addEventListener('scroll', () => {
     endRename(false);
     closeCompletions();
+    closeSignature();
     hideTip();
     sync();
   });
@@ -427,6 +482,18 @@ export function createEditor(root, { onChange, onRun, onRename }) {
         return;
       }
       if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) closeCompletions();
+    }
+    if (e.key === 'Escape' && sigOpen && !sigTip.hidden) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSignature();
+      return;
+    }
+    if (e.key === ' ' && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      sigOpen = true;
+      updateSignature();
+      return;
     }
     if (e.key === ' ' && e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
@@ -497,6 +564,7 @@ export function createEditor(root, { onChange, onRun, onRename }) {
       linkMark = null;
       complInfo = null;
       closeCompletions();
+      closeSignature();
       render();
     },
     /** heat: Map of line -> 0..1, or null to clear it. */
@@ -504,7 +572,6 @@ export function createEditor(root, { onChange, onRun, onRename }) {
       heat = h;
       paintHeat();
     },
-    /** What the names in `source` are, from compile(source, { hovers: true }). */
     /** What can be named where, from the same compile: names, and its tips. Kept through compiles that don't get that far. */
     setNames(names, tips, source) {
       if (names) complInfo = { names, hovers: tips ?? [], source };

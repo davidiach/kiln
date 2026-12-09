@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { compile } from '../src/compiler.js';
-import { completions } from '../web/complete.js';
+import { completions, signatureAt } from '../web/complete.js';
 
 const src = `struct Vec2 { x: float, y: float }
 impl Vec2 {
@@ -127,4 +127,61 @@ test('in snake: the generic types and their copies', () => {
   assert.deepEqual(ask('Ring.'), ['over']);
   assert.ok(ask('body.').includes('pop_front') && !ask('body.').includes('over'));
   assert.deepEqual(ask('he'), ['head', 'heading', 'HEIGHT']);
+});
+
+/** The signature shown after typing `typed` right after `after`, with the active parameter in [brackets]. */
+function signature(after, typed, source = src) {
+  const r = compile(source, { hovers: true });
+  const i = source.indexOf(after);
+  assert.ok(i >= 0 && source.indexOf(after, i + 1) < 0, `'${after}' must occur once`);
+  const at = i + after.length;
+  const now = source.slice(0, at) + typed + source.slice(at);
+  const s = signatureAt(now, at + typed.length, { source, names: r.names, hovers: r.hovers });
+  if (!s) return null;
+  const [a, b] = s.params[s.active] ?? [s.label.length, s.label.length];
+  return `${s.label.slice(0, a)}[${s.label.slice(a, b)}]${s.label.slice(b)}`;
+}
+
+test('in a call, the signature of what is called, with the argument being typed marked', () => {
+  const at = 'let speed = 2.0;\n';
+  // functions in the program, the prelude and built-ins
+  assert.equal(signature(at, '  make('), 'make([x: float]) -> Vec2');
+  assert.equal(signature(at, '  rect(1, '), 'rect(x: int, [y: int], w: int, h: int, color: int)');
+  assert.equal(signature(at, '  rect(1, make(2.0).len(), 3'), 'rect(x: int, y: int, [w: int], h: int, color: int)');
+  assert.equal(signature(at, '  min(1.0, '), 'min(float, [float]) -> float');
+  assert.equal(signature(at, '  print(1, '), 'print([values...])');
+  // the innermost call that's still open
+  assert.equal(signature(at, '  rect(make('), 'make([x: float]) -> Vec2');
+  assert.equal(signature(at, '  rect(make(1.0), '), 'rect(x: int, [y: int], w: int, h: int, color: int)');
+  // constructors take the fields; variants their values; methods skip self when called on a value
+  assert.equal(signature(at, '  Vec2(1.0, '), 'Vec2(x: float, [y: float])');
+  assert.equal(signature(at, '  Shape.Circle('), 'Shape.Circle([r: float])');
+  assert.equal(signature(at, '  Vec2.zero('), 'Vec2.zero() -> Vec2[]');
+  assert.equal(signature(at, '  make(1.0).len('), 'Vec2.len(self) -> float[]');
+  // too many arguments: nothing marked
+  assert.equal(signature(at, '  make(1.0, '), 'make(x: float) -> Vec2[]');
+  // commas in strings and nested lists don't count
+  assert.equal(signature(at, '  text(1, "a, b", '), 'text(x: int, y: int, [s: str], color: int)');
+});
+
+test('no signature outside a call, in a declaration or in a comment', () => {
+  const at = 'let speed = 2.0;\n';
+  assert.equal(signature(at, '  make(1.0)'), null);
+  assert.equal(signature(at, '  if ('), null);
+  assert.equal(signature(at, '  let a = [1, '), null);
+  assert.equal(signature(at, '  // make('), null);
+  assert.equal(signature(at, '  text("make('), null);
+  assert.equal(signature(at, '  nothing('), null);
+  assert.equal(signature('fn main() {', '}\nfn other(a: int, '), null);
+  // a block in between ends the search
+  assert.equal(signature(at, '  make({ '), null);
+});
+
+test('signatures in generic code', () => {
+  const code = readFileSync(new URL('../examples/snake.kiln', import.meta.url), 'utf8');
+  // an instance where the program uses it, the template where it doesn't yet
+  assert.equal(signature('let Some(i) = find(body, ', '', code), 'find<Cell>(r: Ring<Cell>, [x: Cell]) -> Option<int>');
+  assert.equal(signature('let head = body.at(0);\n', '  find(body, ', code), 'find<T>(r: Ring<T>, [x: T]) -> Option<int>');
+  assert.equal(signature('let head = body.at(0);\n', '  body.push_back(', code), 'Ring<Cell>.push_back(var self, [x: Cell])');
+  assert.equal(signature('let head = body.at(0);\n', '  Option.Some(', code), 'Option<T>.Some([T])');
 });

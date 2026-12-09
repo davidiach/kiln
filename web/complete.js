@@ -40,6 +40,59 @@ function elementOf(type) {
   return type.slice(1, -1).replace(/; \d+$/, '');
 }
 
+/** Looking things up in the last compile from the current source. */
+function context(source, info) {
+  const old = mapper(info.source, source);
+  const { names, hovers } = info;
+
+  /** The tip in the last compile over what's now at [start, end) (if the text there is the same). */
+  const tipAt = (start, end) => {
+    const q = old(start);
+    const h = hovers.find((x) => x.start <= q && q < x.end);
+    return h && info.source.slice(h.start, h.end) === source.slice(start, end) ? h : null;
+  };
+
+  const member = (type, name) => (names.members[type] ?? []).find((m) => m.name === name && m.kind !== 'variant');
+
+  /** The type of the expression that ends at `end`: a name, a call, an element, a field, or a chain of them. */
+  const typeOf = (end, depth = 0) => {
+    if (depth > 20) return null;
+    const last = source[end - 1];
+    if (last === ')' || last === ']') {
+      const i = matching(source, end - 1);
+      if (i <= 0) return null;
+      if (last === ']') return elementOf(typeOf(i, depth + 1));
+      end = i; // a call: the type is what the function or method gives back
+    }
+    let start = end;
+    while (start > 0 && WORD.test(source[start - 1])) start--;
+    const name = source.slice(start, end);
+    if (!name || /^\d/.test(name)) return null;
+    const tip = tipAt(start, end);
+    if (tip?.type) return tip.type;
+    if (source[start - 1] === '.') return member(typeOf(start - 1, depth + 1), name)?.type ?? null;
+    const q = old(start);
+    const local = names.locals.filter((l) => l.name === name && l.from <= q && q <= l.to).at(-1);
+    if (local) return local.type ?? null;
+    const t = names.top.find((x) => x.name === name);
+    // a type's name stands for itself, so Vec2.zero(). finds zero's result
+    return t?.kind === 'struct' || t?.kind === 'enum' ? name : t?.type ?? null;
+  };
+  return { old, tipAt, typeOf, member, names };
+}
+
+/** The ( or [ that the ) or ] at `close` closes, or -1. */
+function matching(src, close) {
+  const shut = src[close];
+  const open = shut === ')' ? '(' : '[';
+  let d = 0;
+  for (let i = close; i >= 0; i--) {
+    if (src[i] === shut) d++;
+    else if (src[i] === open && --d === 0) return i;
+  }
+  return -1;
+}
+
 /**
  * What can go at `caret` in `source`: { from, to, items: [{ label, detail, kind }] },
  * where [from, to) is the part of a name already typed, or null.
@@ -51,50 +104,11 @@ export function completions(source, caret, info, { manual = false } = {}) {
   while (from > 0 && WORD.test(source[from - 1])) from--;
   const word = source.slice(from, caret);
   if (/^\d/.test(word) || inCommentOrString(source, from)) return null;
-  const old = mapper(info.source, source);
-  const { names, hovers } = info;
-
-  /** The tip in the last compile over what's now at `p` (if the text there is the same). */
-  const tipAt = (start, end) => {
-    const q = old(start);
-    const h = hovers.find((x) => x.start <= q && q < x.end);
-    return h && info.source.slice(h.start, h.end) === source.slice(start, end) ? h : null;
-  };
+  const { old, tipAt, typeOf, names } = context(source, info);
 
   let items;
   if (source[from - 1] === '.') {
     // after a dot: the fields and methods of what's before it, or a type's variants and static methods
-    const member = (type, name) => (names.members[type] ?? []).find((m) => m.name === name && m.kind !== 'variant');
-    /** The type of the expression that ends at `end`: a name, a call, an element, a field, or a chain of them. */
-    const typeOf = (end, depth = 0) => {
-      if (depth > 20) return null;
-      const last = source[end - 1];
-      if (last === ')' || last === ']') {
-        const open = last === ')' ? '(' : '[';
-        let d = 0;
-        let i = end - 1;
-        for (; i >= 0; i--) {
-          if (source[i] === last) d++;
-          else if (source[i] === open && --d === 0) break;
-        }
-        if (i <= 0) return null;
-        if (last === ']') return elementOf(typeOf(i, depth + 1));
-        end = i; // a call: the type is what the function or method gives back
-      }
-      let start = end;
-      while (start > 0 && WORD.test(source[start - 1])) start--;
-      const name = source.slice(start, end);
-      if (!name || /^\d/.test(name)) return null;
-      const tip = tipAt(start, end);
-      if (tip?.type) return tip.type;
-      if (source[start - 1] === '.') return member(typeOf(start - 1, depth + 1), name)?.type ?? null;
-      const q = old(start);
-      const local = names.locals.filter((l) => l.name === name && l.from <= q && q <= l.to).at(-1);
-      if (local) return local.type ?? null;
-      const t = names.top.find((x) => x.name === name);
-      // a type's name stands for itself, so Vec2.zero(). finds zero's result
-      return t?.kind === 'struct' || t?.kind === 'enum' ? name : t?.type ?? null;
-    };
     const dot = from - 1;
     let r = dot;
     while (r > 0 && WORD.test(source[r - 1])) r--;
@@ -149,4 +163,111 @@ export function completions(source, caret, info, { manual = false } = {}) {
     .sort((x, y) => x.r - y.r || ORDER[x.it.kind] - ORDER[y.it.kind] || (x.it.kind === 'local' || x.it.kind === 'member' ? x.i - y.i : x.it.label.localeCompare(y.it.label)))
     .map((x) => x.it);
   return items.length ? { from, to: caret, items } : null;
+}
+
+/** Split a parameter list at its top-level commas: [[start, end], ...] offsets into `text`. */
+function splitParams(text, open, close) {
+  const out = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let i = open + 1; i < close; i++) {
+    const c = text[i];
+    if ('([<{'.includes(c)) depth++;
+    else if (')]>}'.includes(c) && text[i - 1] !== '-') depth--;
+    else if (c === ',' && depth === 0) {
+      out.push([start, i]);
+      start = i + 1;
+    }
+  }
+  if (close > open + 1) out.push([start, close]);
+  return out.map(([a, b]) => {
+    while (text[a] === ' ') a++;
+    while (text[b - 1] === ' ') b--;
+    return [a, b];
+  });
+}
+
+/** The (...) after the name in a signature: fn f(a: int) -> int, Shape.Circle(r: float), Vec2(x: float, y: float). */
+function paramList(label) {
+  const open = label.indexOf('(');
+  if (open < 0) return null;
+  let depth = 0;
+  for (let i = open; i < label.length; i++) {
+    if (label[i] === '(') depth++;
+    else if (label[i] === ')' && --depth === 0) return splitParams(label, open, i);
+  }
+  return null;
+}
+
+/**
+ * The signature of the call the caret is in, for a tip while typing its arguments:
+ * { label, params: [[start, end], ...], active } where `active` is the parameter being typed
+ * (an index into params; past the end when there are too many arguments) and `at` is where the callee's
+ * name starts, or null.
+ */
+export function signatureAt(source, caret, info) {
+  if (!info?.names || inCommentOrString(source, caret)) return null;
+  // the ( of the call: the nearest one not closed yet, within this statement
+  let open = -1;
+  let commas = 0;
+  let depth = 0;
+  for (let i = caret - 1; i >= 0 && caret - i < 2000; i--) {
+    const c = source[i];
+    if (c === '"') {
+      const j = source.lastIndexOf('"', i - 1);
+      if (j < 0) return null;
+      i = j;
+    } else if (c === ')' || c === ']') depth++;
+    else if (c === '(' || c === '[') {
+      if (depth === 0) {
+        if (c === '[') return null;
+        open = i;
+        break;
+      }
+      depth--;
+    } else if (depth === 0 && (c === ';' || c === '{' || c === '}')) return null;
+    else if (depth === 0 && c === ',') commas++;
+  }
+  if (open < 0) return null;
+  let start = open;
+  while (start > 0 && WORD.test(source[start - 1])) start--;
+  const name = source.slice(start, open);
+  if (!name || /^\d/.test(name) || DECLARES.has(name) || ['if', 'while', 'match', 'return'].includes(name)) return null;
+  // declaring a function (fn f( or fn T.f(), not calling one
+  let head = start;
+  while (head > 0 && /[\w.]/.test(source[head - 1])) head--;
+  if (/\bfn\s+$/.test(source.slice(Math.max(0, head - 8), head))) return null;
+  const { tipAt, typeOf, member, names } = context(source, info);
+  const recvEnd = source[start - 1] === '.' ? start - 1 : -1;
+
+  let text = tipAt(start, open)?.text?.split('\n')[0].replace(/\s{4}\(in .*\)$/, '');
+  if (!text) {
+    if (recvEnd >= 0) {
+      let r = recvEnd;
+      while (r > 0 && WORD.test(source[r - 1])) r--;
+      const recv = source.slice(r, recvEnd);
+      const t = names.top.find((x) => x.name === recv);
+      const type = source[r - 1] !== '.' && (t?.kind === 'struct' || t?.kind === 'enum') ? recv : typeOf(recvEnd);
+      text = (names.members[type] ?? []).find((m) => m.name === name && m.kind !== 'field' && m.kind !== 'lane')?.text ?? member(type, name)?.text;
+    } else {
+      text = names.top.find((x) => x.name === name)?.text;
+    }
+  }
+  if (!text) return null;
+  // a struct's constructor takes its fields
+  const struct = /^struct ([\w<>, ]+) \{ (.*) \}$/.exec(text);
+  let label = struct ? `${struct[1]}(${struct[2]})` : text.replace(/\s{4}\((built in|prelude)\)$/, '').replace(/^fn /, '');
+  if (/^enum /.test(label)) return null;
+  let params = paramList(label);
+  if (!params) return null;
+  // a method called on a value doesn't pass self
+  let active = commas;
+  const first = params[0] && label.slice(...params[0]);
+  if (recvEnd >= 0 && (first === 'self' || first === 'var self')) active++;
+  if (label.startsWith('print(')) {
+    label = 'print(values...)';
+    params = [[6, 15]];
+    active = 0;
+  }
+  return { label, params, active, at: start };
 }

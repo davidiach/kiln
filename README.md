@@ -269,6 +269,12 @@ Arrow keys pick, Enter or Tab takes one, Esc closes the list, and **Ctrl+Space**
 comes from the last compile that got as far as checking, so it keeps working while what you're typing doesn't parse
 yet.
 
+Typing `(` or `,` in a call shows what's called above the line, with the argument you're on in bold: `rect(x: int,
+**y: int**, w: int, h: int, color: int)`. It follows the caret through nested calls, skips `self` for a method called
+on a value, shows a struct's fields for its constructor and a variant's values, and names the copy of a generic function
+the call uses where the program already uses it (`find<Cell>(r: Ring<Cell>, x: Cell)`). Esc hides it, and
+**Ctrl+Shift+Space** shows it again.
+
 ## A taste
 
 ```rust
@@ -1149,7 +1155,9 @@ A few details I enjoyed:
   and each type's fields, methods, variants or lanes; tips carry the type of the value they name. The editor keeps the
   last of these that it got. Since the code is checked 250 ms after each edit, what has changed since is one stretch
   of text, so positions before it stay put and those after it shift by its length. The type before a dot is worked out
-  from the right: a name's tip, a call's result, an element of an array, a field of a field.
+  from the right: a name's tip, a call's result, an element of an array, a field of a field. Signature help reads the
+  same data: it walks back from the caret to the `(` that's still open, counts the commas at that depth (skipping
+  strings and nested brackets), and takes the signature from the callee's tip, or its entry in the list.
 - **Renaming checks itself.** [`src/rename.js`](src/rename.js) replaces the tips that lead to the name's declaration,
   compiles the result, and checks that every tip is still there and leads where it did, shifted by the rename. A
   generic nothing uses isn't checked, so it has no tips; if the old name appears in one, the rename is refused rather
@@ -1199,7 +1207,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 362 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers, go to definition, rename, completion, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 365 tests: language semantics, structs, enums and match, nested patterns, if let and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
