@@ -49,17 +49,19 @@ export function compile(source, options = {}) {
     );
     // what each name is, for the editor: also when there are errors, since that's when it helps most
     const hovers = options.hovers ? ck.hoverInfo() : undefined;
+    const names = options.hovers ? ck.namesInfo() : undefined;
     if (ck.errors.length) {
       const internal = ck.errors.find((e) => e.origin === 'prelude');
       if (internal) throw new Error(`internal error in prelude: ${formatError(internal, PRELUDE, 'prelude.kiln')}`);
       const errors = [...ck.errors].sort((a, b) => a.span.start - b.span.start);
-      return { ok: false, errors, hovers, time: now() - t0 };
+      return { ok: false, errors, hovers, names, time: now() - t0 };
     }
     const out = generate(ck, { user: source, prelude: PRELUDE }, options);
     return {
       ok: true,
       ...out,
       hovers,
+      names,
       entry: {
         main: !!ck.main,
         frame: !!ck.frame,

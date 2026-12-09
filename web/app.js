@@ -169,6 +169,7 @@ function doCompile() {
   }
   lastResult = r;
   editor.setHovers(r.hovers, src);
+  editor.setNames(r.names, r.hovers, src);
   runtimeError = null;
   if (r.ok) {
     lastGood = r;

@@ -2,9 +2,11 @@
 // <pre>, with line numbers, auto-indent, error underlines, a tooltip saying
 // what the name under the mouse is, and, for the name at the caret, its
 // declaration and other uses marked (Ctrl/Cmd+click or F12 goes to the
-// declaration, F2 renames it everywhere).
+// declaration, F2 renames it everywhere), and a list of the names that can
+// go where you're typing (Ctrl+Space opens it).
 
-import { highlightKiln } from './highlight.js';
+import { highlightKiln, escapeHtml } from './highlight.js';
+import { completions } from './complete.js';
 
 export function createEditor(root, { onChange, onRun, onRename }) {
   root.classList.add('editor');
@@ -319,22 +321,118 @@ export function createEditor(root, { onChange, onRun, onRename }) {
   });
   box.addEventListener('blur', () => endRename(false));
 
-  ta.addEventListener('input', () => {
+  // ---- completing names: a list under the word being typed
+  const menu = document.createElement('ul');
+  menu.className = 'complete';
+  menu.setAttribute('role', 'listbox');
+  menu.setAttribute('aria-label', 'Completions');
+  menu.hidden = true;
+  root.querySelector('.code').append(menu);
+  let complInfo = null; // { source, names, hovers } from the last compile that checked the program
+  let compl = null; // { from, to, items, index } while the list is open
+  let accepting = false;
+  const SHOWN = 60;
+
+  function closeCompletions() {
+    compl = null;
+    menu.hidden = true;
+  }
+
+  function openCompletions(manual = false) {
+    const c = ta.selectionStart === ta.selectionEnd ? completions(ta.value, ta.selectionStart, complInfo, { manual }) : null;
+    if (!c) return closeCompletions();
+    const keep = compl?.items[compl.index]?.label;
+    compl = { ...c, index: Math.max(0, c.items.findIndex((x) => x.label === keep)) };
+    hideTip();
+    renderCompletions();
+  }
+
+  function renderCompletions() {
+    menu.innerHTML = compl.items
+      .slice(0, SHOWN)
+      .map((it, i) => `<li role="option" data-i="${i}" class="${it.kind}${i === compl.index ? ' on" aria-selected="true' : ''}"><span class="cl">${escapeHtml(it.label)}</span><span class="cd">${escapeHtml(it.detail.replace(/\s+\((built in|prelude)\)$/, ''))}</span></li>`)
+      .join('');
+    metrics ??= measure();
+    const lineStart = ta.value.lastIndexOf('\n', compl.from - 1) + 1;
+    const line = ta.value.slice(0, compl.from).split('\n').length - 1;
+    let left = metrics.padL + (compl.from - lineStart) * metrics.charW - ta.scrollLeft - 11;
+    let top = metrics.padT + (line + 1) * metrics.lineH - ta.scrollTop + 2;
+    menu.hidden = false;
+    const box = menu.parentElement.getBoundingClientRect();
+    // below the word, or above it if there's no room, and inside the editor
+    if (top + menu.offsetHeight > box.height - 4) top = Math.max(4, top - metrics.lineH - menu.offsetHeight - 4);
+    left = Math.max(4, Math.min(left, box.width - menu.offsetWidth - 4));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    menu.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function acceptCompletion() {
+    const it = compl.items[compl.index];
+    ta.setSelectionRange(compl.from, ta.selectionStart);
+    closeCompletions();
+    accepting = true;
+    insert(it.label);
+    accepting = false;
+  }
+
+  menu.addEventListener('mousedown', (e) => {
+    const li = e.target.closest('li');
+    e.preventDefault(); // keep the focus in the code
+    if (!li || !compl) return;
+    compl.index = +li.dataset.i;
+    acceptCompletion();
+  });
+  ta.addEventListener('blur', closeCompletions);
+  ta.addEventListener('mousedown', closeCompletions);
+
+  ta.addEventListener('input', (e) => {
     hideTip();
     useMarks = [];
     useKey = '';
     linkMark = null;
     render();
     onChange?.(ta.value);
+    // a letter, digit, _ or . opens or narrows the list; deleting narrows it; anything else closes it
+    if (!accepting && e.inputType === 'insertText' && /^[A-Za-z0-9_.]$/.test(e.data ?? '')) openCompletions();
+    else if (compl && e.inputType?.startsWith('delete')) openCompletions();
+    else closeCompletions();
   });
   ta.addEventListener('scroll', () => {
     endRename(false);
+    closeCompletions();
     hideTip();
     sync();
   });
 
   ta.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
+    if (compl) {
+      const n = Math.min(compl.items.length, SHOWN);
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !mod && !e.altKey) {
+        e.preventDefault();
+        compl.index = (compl.index + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+        renderCompletions();
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && !mod && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        acceptCompletion();
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeCompletions();
+        return;
+      }
+      if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) closeCompletions();
+    }
+    if (e.key === ' ' && e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      openCompletions(true);
+      return;
+    }
     if (e.key === 'F12' && !mod && !e.shiftKey && !e.altKey) {
       if (goToDef(nameAtCaret())) e.preventDefault();
       return;
@@ -397,6 +495,8 @@ export function createEditor(root, { onChange, onRun, onRename }) {
       useMarks = [];
       useKey = '';
       linkMark = null;
+      complInfo = null;
+      closeCompletions();
       render();
     },
     /** heat: Map of line -> 0..1, or null to clear it. */
@@ -405,6 +505,10 @@ export function createEditor(root, { onChange, onRun, onRename }) {
       paintHeat();
     },
     /** What the names in `source` are, from compile(source, { hovers: true }). */
+    /** What can be named where, from the same compile: names, and its tips. Kept through compiles that don't get that far. */
+    setNames(names, tips, source) {
+      if (names) complInfo = { names, hovers: tips ?? [], source };
+    },
     setHovers(list, source) {
       hideTip();
       hovers = list ?? [];

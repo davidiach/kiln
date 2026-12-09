@@ -272,6 +272,28 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   font: var(--code-size)/var(--code-line) var(--mono);
   outline: 2px solid var(--sel);
 }
+.complete {
+  position: absolute;
+  z-index: 7;
+  margin: 0;
+  padding: 3px 0;
+  list-style: none;
+  min-width: 240px;
+  max-width: min(640px, calc(100% - 8px));
+  max-height: calc(9 * 24px + 8px);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.2);
+  font: 12.5px/24px var(--mono);
+}
+.complete li { display: flex; gap: 16px; padding: 0 10px; white-space: nowrap; cursor: pointer; }
+.complete li.on { background: var(--sel); }
+.complete .cl { color: var(--ink); }
+.complete .local .cl { color: var(--k); }
+.complete .keyword .cl { color: var(--k); font-weight: 600; }
+.complete .cd { margin-left: auto; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11.5px; }
 .hover-tip.note { color: var(--muted); font-family: var(--sans); }
 .hover-tip {
   position: absolute;
