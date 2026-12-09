@@ -191,8 +191,19 @@ colors come out exactly and small: four seconds of falling sand at 320×240 take
 
 **Export** downloads the program as one HTML file that plays it, without the editor: the screen, scaled to fit, with
 the keyboard, mouse and sound, a restart button and full screen. Anything the program prints shows under the screen,
-and a runtime error shows on it, with its line. The file works offline, from `file://`, and is about 70 KB plus the
-program's module: 83 KB for the dodge game. `kiln html examples/dodge.kiln` writes the same page.
+and a runtime error shows on it, with its line. The file works offline, from `file://`, and is about 100 KB plus the
+program's module: 106 KB for the dodge game. `kiln html examples/dodge.kiln` writes the same page.
+
+### Touch screens and gamepads
+
+On a phone or tablet, the playground and exported pages show buttons under the screen for the keys the program reads:
+a d-pad with just the arrows it uses (dodge gets ◀ ▶), and a button for each other key (**Space**). Slide a finger
+across the d-pad to change direction; a diagonal presses two arrows. A gamepad works everywhere: its d-pad and left
+stick press the arrows, and A, B, X and Y press the program's other keys in order (Start presses Enter if it reads it).
+
+The compiler knows the keys: every `key_down(KEY_LEFT)` with a constant goes into `compile(...).keys`, counted over
+the functions that can run. A program that computes its keys (`key_down(48 + n)`) gets buttons only for the constant
+ones, and `anyKey` says so.
 
 ### Pause and rewind
 
@@ -855,7 +866,7 @@ source ──lex──▶ tokens ──parse──▶ AST ──check──▶ t
 | [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version |
 | [`src/sound.js`](src/sound.js), [`src/synth.js`](src/synth.js) | The sound spec, and an offline synth with a WAV encoder |
 | [`src/png.js`](src/png.js), [`src/gif.js`](src/gif.js) | PNG screenshots, and animated GIFs for the CLI and the playground's GIF button |
-| [`web/`](web) | The playground: editor, worker runner with a watchdog, live edits, audio, inspector tabs (console, state, profile, WebAssembly, bytes), the guided tour, pause and rewind, GIF recording, and the standalone player that Export writes |
+| [`web/`](web) | The playground: editor, worker runner with a watchdog, live edits, audio, inspector tabs (console, state, profile, WebAssembly, bytes), the guided tour, pause and rewind, GIF recording, touch controls and gamepads, and the standalone player that Export writes |
 | [`scripts/build.js`](scripts/build.js) | A 40-line bundler, then inlines everything into one HTML file |
 
 A few details I enjoyed:
@@ -964,7 +975,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 301 tests: language semantics, structs, enums and match, nested patterns, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 306 tests: language semantics, structs, enums and match, nested patterns, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```

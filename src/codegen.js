@@ -210,6 +210,14 @@ class Generator {
       for (const c of f.calls) stack.push(c);
     }
     this.funcs = ck.funcs.filter((f) => live.has(f));
+    // The keys key_down() reads with a constant, over every function that can
+    // run (inlined ones included), and whether it also reads computed ones.
+    this.keys = new Set();
+    this.anyKey = false;
+    for (const f of this.funcs) {
+      f.keys?.forEach((k) => this.keys.add(k));
+      if (f.anyKey) this.anyKey = true;
+    }
     // Functions used as values go in the module's table: a function value is
     // its position there. Position 0 stays empty, so a zero (a variable that
     // was never given a function) is no function.
@@ -456,6 +464,8 @@ class Generator {
       state,
       profile,
       hasScreen: !!screen,
+      keys: [...this.keys].sort((a, b) => a - b),
+      anyKey: this.anyKey,
       stats: {
         bytes: binary.length,
         functions: this.funcs.filter((f) => !f.synthetic).length,

@@ -6,6 +6,7 @@
 import { createHost } from './host.js';
 import { Runner } from './runner.js';
 import { AudioEngine } from './audio.js';
+import { TouchPad, padLayout, touchFirst } from './pad.js';
 
 const SPEAKER = '<path class="body" d="M2 6h2.5L8 3v10L4.5 10H2z"/>';
 const WAVES = '<path d="M10.5 6a2.5 2.5 0 0 1 0 4M12.5 4a5.3 5.3 0 0 1 0 8"/>';
@@ -46,6 +47,17 @@ function play(P, workerSource) {
       error.hidden = false;
     },
   });
+
+  // Buttons for the keys the program reads, on touch screens; gamepads work anywhere.
+  const keys = P.keys ?? [];
+  const { actions } = padLayout(keys);
+  if (actions.length) runner.actionKeys = actions;
+  if (keys.length && touchFirst()) {
+    const pad = new TouchPad($('pad'), (code, down) => runner.hold(code, down));
+    pad.setKeys(keys);
+    pad.show(true);
+    document.body.classList.add('has-pad');
+  }
 
   const start = () => {
     error.hidden = true;

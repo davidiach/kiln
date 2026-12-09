@@ -3,6 +3,7 @@
 
 import { createHost } from './host.js';
 import { withSourceMapURL, sourceMapDataURL } from '../src/wasm.js';
+import { gamepadKeys } from './pad.js';
 
 const KEYMAP = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, ' ': 32, Enter: 13, Escape: 27, Shift: 16 };
 const START_LIMIT_MS = 10000;
@@ -44,6 +45,11 @@ export class Runner {
     // `clicked` and `tapped` latch presses until a frame has seen them, so a
     // click or key tap shorter than one frame still reaches the program.
     this.input = { mouseX: width / 2, mouseY: height / 2, mouseDown: false, clicked: false, keys: new Set(), tapped: new Set() };
+    // Keys held by on-screen buttons (hold()) and by gamepads, next to the keyboard's.
+    // A gamepad's face buttons press `actionKeys`: the program's keys other than arrows.
+    this.held = new Set();
+    this.padHeld = new Set();
+    this.actionKeys = [32, 13];
     this.t0 = performance.now();
     this.worker = null;
     this.useWorker = !!workerSource && typeof Worker !== 'undefined';
@@ -310,6 +316,7 @@ export class Runner {
       this.send({ type: 'swap', t: this.now(), program: this.program, input: this.inputMessage(), paused: this.paused }, FRAME_LIMIT_MS);
     }
     if (this.worker && this.ready && !this.paused && (this.hasFrame || this.hasAudio) && !this.busy) {
+      this.pollGamepads();
       const peek = (this.wantSnapshots && now - this.lastSnapshot > 200) || this.pokes.length > 0;
       if (peek) this.lastSnapshot = now;
       const profile = this.wantProfile && now - this.lastProfile > 500;
@@ -320,10 +327,29 @@ export class Runner {
 
   inputMessage() {
     const i = this.input;
-    const msg = { mouseX: i.mouseX, mouseY: i.mouseY, mouseDown: i.mouseDown || i.clicked, keys: [...new Set([...i.keys, ...i.tapped])] };
+    const msg = { mouseX: i.mouseX, mouseY: i.mouseY, mouseDown: i.mouseDown || i.clicked, keys: [...new Set([...i.keys, ...i.tapped, ...this.held, ...this.padHeld])] };
     i.clicked = false;
     i.tapped.clear();
     return msg;
+  }
+
+  /** Press (down) or release a key from an on-screen button. */
+  hold(code, down) {
+    if (down) {
+      this.held.add(code);
+      this.input.tapped.add(code);
+    } else {
+      this.held.delete(code);
+    }
+  }
+
+  /** Read the gamepads, if any are connected: called once per animation frame. */
+  pollGamepads() {
+    const pads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
+    const now = new Set();
+    for (const gp of pads) if (gp) for (const k of gamepadKeys(gp, this.actionKeys)) now.add(k);
+    for (const k of now) if (!this.padHeld.has(k)) this.input.tapped.add(k);
+    this.padHeld = now;
   }
 
   bindInput() {

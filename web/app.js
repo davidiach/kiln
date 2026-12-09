@@ -10,6 +10,7 @@ import { createTour } from './tour.js';
 import { makeScreen } from './lessons.js';
 import { Recorder, MAX_SECONDS } from './recorder.js';
 import { playerHTML } from './export.js';
+import { TouchPad, padLayout, touchFirst, PAD_CSS } from './pad.js';
 
 const $ = (s) => document.querySelector(s);
 const EXAMPLES = window.KILN_EXAMPLES ?? [];
@@ -140,7 +141,10 @@ function onEdit(value) {
   compileTimer = setTimeout(() => {
     const r = doCompile();
     quietSwap = false;
-    if (r.ok && $('#live').checked && !(keepState() && runner.swap(r))) start(r, false);
+    if (r.ok && $('#live').checked) {
+      if (keepState() && runner.swap(r)) showPad(r);
+      else start(r, false);
+    }
   }, 250);
 }
 
@@ -204,6 +208,7 @@ function start(r, resetTime) {
   $('#keep').parentElement.hidden = tour.active;
   tour.noteRestart();
   runner.start(r, { resetTime });
+  showPad(r);
 }
 
 function showProblems(errors) {
@@ -244,6 +249,7 @@ function showState({ state, fps }) {
   };
   el.textContent = labels[state] ?? state;
   showPause();
+  updatePad();
   if (activeTab === 'state' && state !== 'running') renderState(); // values stop being editable
 }
 
@@ -379,6 +385,26 @@ $('#sound').addEventListener('click', () => {
   store.set('kiln.muted', audio.muted ? '1' : '0');
 });
 showSound();
+
+// ------------------------------------------------------------- touch controls
+
+// On a touch screen, buttons under the screen press the keys the running
+// program reads; a gamepad works everywhere (see pad.js).
+document.head.append(Object.assign(document.createElement('style'), { textContent: PAD_CSS }));
+const pad = new TouchPad($('#pad'), (code, down) => runner.hold(code, down));
+
+/** The program `r` (a compile() result) is now the one running. */
+function showPad(r) {
+  const keys = r.keys ?? [];
+  const { actions } = padLayout(keys);
+  runner.actionKeys = actions.length ? actions : [32, 13];
+  pad.setKeys(keys);
+  updatePad();
+}
+
+function updatePad() {
+  pad.show(touchFirst() && (runner.state === 'running' || runner.state === 'paused' || runner.state === 'starting'));
+}
 
 // ------------------------------------------------------------- pause and rewind
 

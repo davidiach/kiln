@@ -1421,6 +1421,12 @@ class Checker {
       }
       this.checkArgs(e, sig.params, signatureText(name, sig.params, sig.ret));
       if (this.fn) this.fn.imports.add(name);
+      if (name === 'key_down' && this.fn) {
+        // which keys the program reads, so a page can offer buttons for them on touch screens
+        const code = e.args[0]?.constValue;
+        if (typeof code === 'number') (this.fn.keys ??= new Set()).add(code);
+        else this.fn.anyKey = true;
+      }
       e.builtin = 'import';
       return sig.ret;
     }

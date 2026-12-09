@@ -3,6 +3,8 @@
 // Pure string building, so the playground's Export button and `kiln html`
 // share it.
 
+import { PAD_CSS } from './pad.js';
+
 // Written in pieces, so this file can itself sit inside an inline <script>.
 const END_SCRIPT = '<' + '/script>';
 
@@ -42,7 +44,10 @@ canvas{display:block;width:100%;aspect-ratio:4/3;image-rendering:pixelated;image
 .hint{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);padding:5px 12px;border-radius:999px;background:#000000b3;color:#fff;font-size:13px;white-space:nowrap;pointer-events:none}
 .error{position:absolute;left:8px;right:8px;bottom:8px;margin:0;padding:8px 10px;border-radius:6px;background:#1c0808eb;color:#ff8a80;font:13px/1.4 ui-monospace,monospace}
 #out{width:min(100%,640px);height:30vh;overflow:auto;margin:0;padding:8px 10px;background:#15151d;border-radius:6px;font:12.5px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
-[hidden]{display:none!important}`;
+[hidden]{display:none!important}
+.has-pad .wrap{width:min(100%,calc((100vh - 190px) * 4 / 3))}
+.pad{width:min(100%,640px);--pad-bg:#ffffff12;--pad-key:#ffffff26;--pad-ink:#fff;--pad-down:#4f7cff}
+${PAD_CSS.trim()}`;
 
 /**
  * The page for a successful compile() result. `name` titles it; `player` is
@@ -58,6 +63,7 @@ export function playerHTML({ name, compiled, player }) {
     width: compiled.width,
     height: compiled.height,
     sound: makesSound(compiled.wat),
+    keys: compiled.keys ?? [],
   };
   const icon = (k) => `<svg viewBox="0 0 16 16" aria-hidden="true">${ICONS[k]}</svg>`;
   return `<!doctype html>
@@ -79,6 +85,7 @@ ${CSS}
 <div class="hint" id="hint" hidden>Click or press a key for sound</div>
 <p class="error" id="error" role="alert" hidden></p>
 </div>
+<div class="pad" id="pad" hidden></div>
 <pre id="out" hidden></pre>
 </main>
 <script>window.KILN_PROGRAM = ${scriptJSON(program)};${END_SCRIPT}
