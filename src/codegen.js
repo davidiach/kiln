@@ -103,6 +103,14 @@ function exits(s) {
   return returns(s);
 }
 
+/** `let a = #t.0;`: one of the lets `let (a, b) = ...` becomes, after the first. */
+function unpacked(s) {
+  if (s.kind !== 'Let') return false;
+  let root = s.init;
+  while (root?.kind === 'Field') root = root.target;
+  return root?.kind === 'Ident' && root.name.includes('#');
+}
+
 /** A match on ints whose values span more than this many uses tests instead of a jump table. */
 const MAX_TABLE = 256;
 const INT_MIN = -2147483648;
@@ -186,11 +194,20 @@ const range = (start, n) => Array.from({ length: n }, (_, i) => start + i);
 class Generator {
   constructor(ck, sources, options = {}) {
     this.ck = ck;
-    this.inline = options.inline !== false;
+    // a debug build calls every function, so it can stop inside any of them
+    this.inline = options.inline !== false && !options.debug;
     this.elideChecks = options.elideChecks !== false;
     this.exportState = !!options.exportState;
     this.profile = !!options.profile;
     this.profileSites = [];
+    // With options.debug, the program can be stopped before any statement of
+    // your code: each one asks the host (__step), and where it's told to stop,
+    // writes the variables in scope to memory for the host to read. `steps`
+    // describes each of those places, `fns` the functions they're in.
+    this.debug = !!options.debug;
+    this.debugSteps = [];
+    this.debugFns = [];
+    this.debugMemo = new Map();
     this.sources = Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, v.split('\n')]));
     this.sourceText = sources;
     this.fileNames = { user: options.filename ?? 'program.kiln', prelude: 'prelude.kiln' };
@@ -238,6 +255,7 @@ class Generator {
       f.globals.forEach((g) => usedGlobals.add(g));
       f.arrays.forEach((a) => usedArrays.add(a));
     }
+    if (this.debug) ['__step', '__stop', '__enter', '__leave'].forEach((n) => usedImports.add(n));
 
     // ---- index spaces
     this.imports = Object.keys(IMPORTS)
@@ -312,6 +330,8 @@ class Generator {
       this.types.length = before.types;
       this.typeKeys = before.typeKeys;
       this.profileSites = [];
+      this.debugSteps = [];
+      this.debugFns = [];
       bodies = this.generateBodies();
     }
 
@@ -470,6 +490,7 @@ class Generator {
       traps: this.traps,
       state,
       profile,
+      debug: this.debug ? { steps: this.debugSteps, fns: this.debugFns, bytes: Math.max(16, ...this.debugSteps.map((d) => d.bytes)) } : null,
       hasScreen: !!screen,
       keys: [...this.keys].sort((a, b) => a - b),
       anyKey: this.anyKey,
@@ -751,20 +772,81 @@ class FnGen {
     // With options.profile: the statement whose instructions are being
     // emitted, which counts them (see count()).
     this.site = null;
+    // With options.debug: whether this function can be stopped in (only your
+    // code can), its number in debug.fns, and the local holding where to
+    // write the variables when stopped.
+    this.debugging = gen.debug && sym.origin === 'user' && !sym.synthetic;
+    this.debugFn = -1;
+    this.debugAt = -1;
   }
 
   generate() {
     const body = this.sym.decl.body.body;
+    if (this.debugging) {
+      this.debugFn = this.gen.debugFns.push(this.sym.name) - 1;
+      this.debugAt = this.temp('int');
+      this.slotNames[this.debugAt].push('debug');
+      this.comment(`debug: ${this.sym.name} begins`);
+      this.emit('i32.const', this.debugFn);
+      this.callImport('__enter');
+    }
     this.statements(body);
     const last = body[body.length - 1];
     if (this.sym.selfMode === 'var' && this.sym.ret === 'void') {
+      if (this.debugging) this.callImport('__leave');
       this.pushSelf(); // falling off the end returns the updated receiver
     } else if (this.sym.ret !== 'void' && !(last && last.kind === 'Return')) {
       // Every path returned already (the checker verified it), but wasm's
       // validator wants the fallthrough to be provably dead.
       this.emit('unreachable');
+    } else if (this.debugging && !(last && last.kind === 'Return')) {
+      this.callImport('__leave');
     }
     this.nameLocals();
+  }
+
+  /**
+   * With options.debug: before a statement, ask the host whether to stop
+   * (__step(id) gives an address, or 0 to go on). To stop, write every
+   * variable in scope there, leaf by leaf, and call __stop, which doesn't
+   * come back. debug.steps[id] says where each variable went.
+   */
+  debugStep(span, loop = false) {
+    const g = this.gen;
+    const locals = [];
+    const leaves = [];
+    let at = 0;
+    const seen = new Set();
+    for (const sym of [...this.sym.paramSyms, ...this.declared]) {
+      if (seen.has(sym) || !/^[A-Za-z_]\w*$/.test(sym.name)) continue; // not the compiler's own (a loop's end, ...)
+      seen.add(sym);
+      const idx = this.slots.get(sym);
+      if (!idx || idx.some((i) => i < 0)) continue;
+      const offs = leafTypes(sym.type).map((t, i) => {
+        const kind = localKind(t);
+        const size = kind === 'v128' ? 16 : kind === 'float' ? 8 : 4;
+        at = Math.ceil(at / size) * size;
+        leaves.push({ slot: idx[i], kind, at });
+        at += size;
+        return at - size;
+      });
+      locals.push({ name: sym.name, type: describeType(sym.type, g.debugMemo), offs });
+    }
+    const id = g.debugSteps.push({ line: span.line, col: span.col, fn: this.debugFn, loop, locals, bytes: at }) - 1;
+    this.comment(`debug: stop before line ${span.line}?`);
+    this.emit('i32.const', id);
+    this.callImport('__step');
+    this.emit('local.tee', this.debugAt);
+    this.open('if', VOID_BLOCK);
+    for (const l of leaves) {
+      this.emit('local.get', this.debugAt);
+      this.emit('local.get', l.slot);
+      if (l.kind === 'float') this.emit('f64.store', 3, l.at);
+      else if (l.kind === 'v128') this.emit('v128.store', 4, l.at);
+      else this.emit('i32.store', 2, l.at);
+    }
+    this.callImport('__stop');
+    this.close();
   }
 
   /**
@@ -1285,7 +1367,8 @@ class FnGen {
         const rest = list.slice(j + 1);
         restore.push(this.addFacts(narrow(s.cond, false, this.facts, (x) => !x.mutable || !assignsTo(rest, x))));
       }
-      for (let k = this.declared.length - 1; k >= mark; k--) {
+      // (not when debugging: a variable can be looked at until its block ends)
+      for (let k = this.declared.length - 1; k >= mark && !this.debugging; k--) {
         const sym = this.declared[k];
         if ((lastUse.get(sym) ?? -1) <= j) {
           this.release(...this.slots.get(sym));
@@ -1352,6 +1435,8 @@ class FnGen {
    * opening the wasm loop.
    */
   loopSite() {
+    // a loop stops before each test of its condition, rather than once before it starts
+    if (this.debugging && !this.inlineMap) this.debugStep(this.span, true);
     if (!this.site) return;
     this.site = this.newSite(this.span, true);
     this.count(this.site);
@@ -1378,6 +1463,7 @@ class FnGen {
   stmtCode(s) {
     if (s.kind !== 'Block') this.lineComment(s.span);
     if (this.site && s.kind !== 'Block') this.count(this.site);
+    if (this.debugging && !this.inlineMap && !['Block', 'While', 'For', 'ForEach'].includes(s.kind) && !unpacked(s)) this.debugStep(s.span);
     switch (s.kind) {
       case 'Let': {
         const type = s.sym.type;
@@ -1556,6 +1642,7 @@ class FnGen {
       }
       case 'Return':
         if (s.value) this.expr(s.value);
+        if (this.debugging && !this.inlineMap) this.callImport('__leave');
         if (this.sym.selfMode === 'var') this.pushSelf();
         this.emit('return');
         return;

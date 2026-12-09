@@ -9,11 +9,12 @@ import { highlightKiln, escapeHtml } from './highlight.js';
 import { completions, signatureAt } from './complete.js';
 import { format, mapOffset } from '../src/format.js';
 
-export function createEditor(root, { onChange, onRun, onRename }) {
+export function createEditor(root, { onChange, onRun, onRename, onBreakpoints }) {
   root.classList.add('editor');
   root.innerHTML = `
     <div class="gutter" aria-hidden="true"><div class="gutter-inner"></div></div>
     <div class="code">
+      <div class="debug-line" aria-hidden="true" hidden></div>
       <pre class="hl" aria-hidden="true"><code></code></pre>
       <textarea spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Kiln source code"></textarea>
     </div>`;
@@ -27,6 +28,12 @@ export function createEditor(root, { onChange, onRun, onRename }) {
   let heat = null; // line -> 0..1, from the Profile tab
   let useMarks = []; // [start, end, 'use' | 'use def'] for the name at the caret
   let linkMark = null; // [start, end, 'link'] for the name under the mouse while Ctrl/Cmd is held
+  // Stepping through a frame: lines to stop at (clicked in the gutter, or F9),
+  // and the line the program is stopped before.
+  let breakpoints = new Set();
+  let debugLine = null;
+  const debugBar = root.querySelector('.debug-line');
+  let lastValue = '';
 
   function render() {
     code.innerHTML = highlightKiln(ta.value, linkMark ? [...marks, ...useMarks, linkMark] : [...marks, ...useMarks]) + '\n';
@@ -38,7 +45,52 @@ export function createEditor(root, { onChange, onRun, onRename }) {
       gutter.innerHTML = html;
       paintHeat();
     }
+    paintStops();
     sync();
+  }
+
+  /** Mark the lines with breakpoints, and the one the program is stopped before. */
+  function paintStops() {
+    const rows = gutter.children;
+    for (let i = 0; i < rows.length; i++) {
+      rows[i].classList.toggle('bp', breakpoints.has(i + 1));
+      rows[i].classList.toggle('cur', debugLine === i + 1);
+    }
+    debugBar.hidden = debugLine === null;
+    if (debugLine !== null) {
+      metrics ??= measure();
+      debugBar.style.top = `${metrics.padT + (debugLine - 1) * metrics.lineH}px`;
+      debugBar.style.height = `${metrics.lineH}px`;
+    }
+  }
+
+  function toggleBreakpoint(line) {
+    if (breakpoints.has(line)) breakpoints.delete(line);
+    else breakpoints.add(line);
+    paintStops();
+    onBreakpoints?.(new Set(breakpoints));
+  }
+
+  // a click in the gutter sets or clears a breakpoint on that line
+  root.querySelector('.gutter').addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    metrics ??= measure();
+    const y = e.clientY - gutter.getBoundingClientRect().top - metrics.padT;
+    const line = Math.floor(y / metrics.lineH) + 1;
+    if (line >= 1 && line <= lineCount) toggleBreakpoint(line);
+  });
+
+  /** After an edit, breakpoints below where it changed the number of lines move with their lines. */
+  function shiftBreakpoints(before, after) {
+    if (!breakpoints.size) return;
+    const delta = after.split('\n').length - before.split('\n').length;
+    if (!delta) return;
+    let p = 0;
+    while (p < before.length && p < after.length && before[p] === after[p]) p++;
+    const line = before.slice(0, p).split('\n').length;
+    breakpoints = new Set([...breakpoints].map((l) => (l > line ? Math.max(line, l + delta) : l)));
+    onBreakpoints?.(new Set(breakpoints));
   }
 
   /** Tint the line numbers of hot lines. */
@@ -61,6 +113,7 @@ export function createEditor(root, { onChange, onRun, onRename }) {
     // can't always scroll as far, and the colors would drift from the text near the right edge
     code.style.transform = `translate(${-ta.scrollLeft}px, ${-ta.scrollTop}px)`;
     gutter.style.transform = `translateY(${-ta.scrollTop}px)`;
+    debugBar.style.transform = `translateY(${-ta.scrollTop}px)`;
   }
 
   function insert(text) {
@@ -523,6 +576,8 @@ export function createEditor(root, { onChange, onRun, onRename }) {
   document.addEventListener('selectionchange', () => document.activeElement === ta && sigOpen && updateSignature());
 
   ta.addEventListener('input', (e) => {
+    shiftBreakpoints(lastValue, ta.value);
+    lastValue = ta.value;
     hideTip();
     useMarks = [];
     useKey = '';
@@ -597,6 +652,11 @@ export function createEditor(root, { onChange, onRun, onRename }) {
       formatCode();
       return;
     }
+    if (e.key === 'F9' && !mod && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      toggleBreakpoint(ta.value.slice(0, ta.selectionStart).split('\n').length);
+      return;
+    }
     if (e.key === 'F12' && !mod && !e.shiftKey && !e.altKey) {
       if (goToDef(nameAtCaret())) e.preventDefault();
       return;
@@ -653,6 +713,9 @@ export function createEditor(root, { onChange, onRun, onRename }) {
     },
     setValue(v) {
       ta.value = v;
+      lastValue = v;
+      breakpoints = new Set();
+      debugLine = null;
       ta.scrollTop = 0;
       marks = [];
       errorLines = new Set();
@@ -693,6 +756,24 @@ export function createEditor(root, { onChange, onRun, onRename }) {
     /** Make the edits of an error's fix, if the code is still what was compiled. */
     applyFix(fix) {
       return applyFix(fix);
+    },
+    /** The lines with breakpoints. */
+    get breakpoints() {
+      return new Set(breakpoints);
+    },
+    /** Show the program stopped before `line` (scrolled into view), or nothing with null; `error` when that line failed. */
+    setDebugLine(line, error = false) {
+      debugLine = line;
+      debugBar.classList.toggle('error', error);
+      paintStops();
+      if (line === null) return;
+      metrics ??= measure();
+      const top = (line - 1) * metrics.lineH;
+      const view = ta.clientHeight - 2 * metrics.padT;
+      if (top < ta.scrollTop || top + metrics.lineH > ta.scrollTop + view) {
+        ta.scrollTop = Math.max(0, top - view / 3);
+        sync();
+      }
     },
     /** Lay the code out the standard way (Shift+Alt+F). */
     format() {

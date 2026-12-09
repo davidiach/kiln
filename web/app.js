@@ -47,11 +47,13 @@ let rendered = { wat: null, bytes: null };
 let runtimeError = null;
 let profileShown = null; // the Profile tab's numbers: { p: profileLines(...), main, frames }
 let quietSwap = false; // the next swap only adds or removes the profiler's counters
+let runningBuild = null; // the version the runner has: { src, profile }, to build the same program for stepping
 
 const editor = createEditor($('#editor'), { onChange: onEdit, onRun: () => run(true), onRename: (at, name) => rename(editor.value, at, name) });
 const audio = new AudioEngine({ muted: store.get('kiln.muted') === '1', onChange: showSound });
 const runner = new Runner({
   audio,
+  onDebug: showStop,
   canvas: $('#screen'),
   width: 320,
   height: 240,
@@ -133,6 +135,7 @@ $('#revert').addEventListener('click', () => {
 
 function onEdit(value) {
   tour.noteEdit();
+  stopDebug(); // the lines it was stopped on may have moved
   if (current && current.id !== 'shared') {
     if (value === current.code) store.del(`kiln.draft.${current.id}`);
     else store.set(`kiln.draft.${current.id}`, value);
@@ -143,7 +146,7 @@ function onEdit(value) {
     const r = doCompile();
     quietSwap = false;
     if (r.ok && $('#live').checked) {
-      if (keepState() && runner.swap(r)) showPad(r);
+      if (keepState() && runner.swap(r)) swapped(r);
       else start(r, false);
     }
   }, 250);
@@ -163,6 +166,7 @@ function doCompile() {
     // profile: while the Profile tab is open, statements count their runs.
     // hovers: what each name is, shown when the mouse rests on it in the editor.
     r = compile(src, { filename: $('#filename').textContent || 'program.kiln', exportState: true, profile: activeTab === 'profile', hovers: true });
+    r.source = src;
   } catch (e) {
     r = { ok: false, errors: [{ message: `internal compiler error: ${e.message}`, span: { line: 1, col: 1, start: 0, end: 0 } }] };
     console.error(e);
@@ -212,6 +216,13 @@ function start(r, resetTime) {
   $('#keep').parentElement.hidden = tour.active;
   tour.noteRestart();
   runner.start(r, { resetTime });
+  runningBuild = { src: r.source, profile: !!r.profile };
+  showPad(r);
+}
+
+/** `r` took over the running program's state. */
+function swapped(r) {
+  runningBuild = { src: r.source, profile: !!r.profile };
   showPad(r);
 }
 
@@ -287,6 +298,19 @@ function showSwap({ kept, partly, reset, added }) {
   ]
     .filter(Boolean)
     .join('\n');
+  showNote();
+}
+
+/** Say something briefly next to the run state. */
+function flashNote(text, title = '') {
+  const el = $('#swapnote');
+  el.textContent = text;
+  el.title = title;
+  showNote();
+}
+
+function showNote() {
+  const el = $('#swapnote');
   el.classList.add('show');
   clearTimeout(swapTimer);
   swapTimer = setTimeout(() => {
@@ -434,10 +458,11 @@ function showPause() {
 
 /** The timeline under the screen while paused: { first, cur, last, t, tLast }, or null. */
 function showTimeline(at) {
-  $('#timeline').hidden = !at;
+  $('#timeline').hidden = !at || !!debugging;
   showPause();
   if (!at) {
     seekingTo = null;
+    closeDebug(); // stopped, resumed or started again
     return;
   }
   const s = $('#scrub');
@@ -451,6 +476,9 @@ function showTimeline(at) {
   $('#tl-label').textContent = at.cur === at.last ? `frame ${at.cur} · latest` : `frame ${at.cur} · \u2212${(-back).toFixed(2)} s`;
   $('#step-back').disabled = at.cur <= at.first;
   $('#step-fwd').disabled = at.cur >= at.last;
+  const why = !runner.hasFrame ? 'Only frame() can be stepped through' : at.cur <= at.first ? "This frame's start isn't kept: go a frame forward first" : '';
+  $('#dbg-start').disabled = !!why;
+  $('#dbg-start').title = why || 'Step through this frame line by line (F11)';
   if (focusScrub) {
     focusScrub = false;
     s.focus();
@@ -466,6 +494,7 @@ function seekTo(frame) {
 }
 
 $('#pause').addEventListener('click', () => {
+  stopDebug();
   if (runner.paused) runner.resume();
   else focusScrub = runner.pause(); // then the arrow keys step through frames
   showPause();
@@ -474,6 +503,170 @@ $('#scrub').addEventListener('input', () => seekTo(Number($('#scrub').value)));
 $('#step-back').addEventListener('click', () => seekTo((seekingTo ?? runner.timeline?.cur ?? 0) - 1));
 $('#step-fwd').addEventListener('click', () => seekTo((seekingTo ?? runner.timeline?.cur ?? 0) + 1));
 showPause();
+
+// ------------------------------------------------------------- stepping through a frame
+
+// While paused, the frame shown can be run again line by line: a build of the
+// same program with { debug: true } stops before a statement, and the editor
+// marks that line while the State tab shows the locals, the calls on the way
+// there and the globals as they are at that point. Every step runs the frame
+// again from its start (see debugFrame in runtime.js), so stepping never
+// changes the program itself: stopping shows the whole frame again.
+let debugging = null; // { frame, stop, waiting, seen: Map of the locals shown before }
+
+/** How a function shows in the call stack: functions written as values are named after the one they're written in. */
+const fnLabel = (name) => (name.includes('#') ? `fn in ${name.slice(0, name.indexOf('#'))}` : name) + '()';
+
+/** What to run up to from the stop `at` (null: the frame's start): see debugFrame. */
+function goalFor(kind, at) {
+  const depth = !at ? (kind === 'continue' ? -1 : Infinity) : { into: Infinity, over: at.depth, out: at.depth - 1, continue: -1 }[kind];
+  return { after: at?.step ?? 0, depth, lines: editor.breakpoints };
+}
+
+/** Start stepping through the frame shown: stop at its first line, or with 'continue' at the first breakpoint. */
+function startDebug(kind = 'into') {
+  const at = runner.timeline;
+  if (debugging || !runner.paused || !at) return;
+  if (!runner.hasFrame) return flashNote('only frame() can be stepped through');
+  if (at.cur <= at.first) return flashNote("this frame's start isn't kept: go a frame forward first");
+  if (!runningBuild || editor.value !== runningBuild.src) return flashNote('the code changed since this version started: run it (Ctrl+Enter) to step through it');
+  let r;
+  try {
+    r = compile(runningBuild.src, { filename: $('#filename').textContent || 'program.kiln', exportState: true, profile: runningBuild.profile, debug: true });
+  } catch (e) {
+    console.error(e);
+    return flashNote(`couldn't build the program for stepping: ${e.message}`);
+  }
+  if (!r.ok) return flashNote(`couldn't build the program for stepping: ${r.errors[0].message}`);
+  debugging = { frame: at.cur, stop: null, waiting: true, seen: new Map() };
+  runner.debug(r, goalFor(kind, null));
+  $('#timeline').hidden = true;
+  $('#debugbar').hidden = false;
+  $('#dbg-label').textContent = `frame ${at.cur} · running to the first line…`;
+  selectTab('state');
+}
+
+function debugStep(kind) {
+  if (!debugging) return startDebug(kind);
+  if (debugging.waiting || !debugging.stop || debugging.stop.error) return;
+  debugging.waiting = true;
+  runner.debug(null, goalFor(kind, debugging.stop));
+}
+
+/** Where a step stopped (see debugFrame); null-ish fields mean it ran to the end or failed. */
+function showStop(stop, frame) {
+  if (!debugging) return;
+  debugging.waiting = false;
+  if (stop.error && stop.steps === undefined) {
+    // nothing ran: the program couldn't be set up for stepping
+    stopDebug();
+    return flashNote(stop.error);
+  }
+  if (stop.done) {
+    const n = stop.steps;
+    const breaks = editor.breakpoints.size && !debugging.stop;
+    stopDebug();
+    return flashNote(`frame ${frame} ran to its end${breaks ? ' without reaching a breakpoint' : ''} (${n.toLocaleString('en-US')} step${n === 1 ? '' : 's'})`);
+  }
+  debugging.stop = stop;
+  if (stop.error) {
+    editor.setDebugLine(stop.line ?? null, true);
+    $('#dbg-label').textContent = `frame ${frame} · line ${stop.line} failed`;
+  } else {
+    editor.setDebugLine(stop.line);
+    $('#dbg-label').textContent = `frame ${frame} · step ${stop.step.toLocaleString('en-US')} · ${fnLabel(stop.stack.at(-1)?.fn ?? 'frame')} line ${stop.line}`;
+  }
+  for (const id of ['#dbg-continue', '#dbg-over', '#dbg-into', '#dbg-out']) $(id).disabled = !!stop.error;
+  $('#dbg-out').disabled ||= stop.stack.length <= 1;
+  renderDebugVars();
+}
+
+/** The State tab while stepping: where the frame stopped, the calls on the way there and the locals. */
+function renderDebugVars() {
+  const box = $('#tab-state .debug-vars');
+  const stop = debugging?.stop;
+  box.hidden = !stop;
+  if (!stop) return;
+  const where = box.querySelector('.debug-where');
+  where.classList.toggle('error', !!stop.error);
+  where.textContent = stop.error
+    ? `Frame ${debugging.frame} failed on line ${stop.line}: ${stop.error}`
+    : `Frame ${debugging.frame}, stopped ${stop.loop ? 'at the loop on' : 'before'} line ${stop.line}${stop.loop ? ', about to test it again' : ''}.`;
+  const list = box.querySelector('.debug-stack');
+  list.replaceChildren(
+    ...[...stop.stack].reverse().map((f, i) => {
+      const li = document.createElement('li');
+      if (i === 0) li.className = 'innermost';
+      const b = document.createElement('button');
+      b.textContent = fnLabel(f.fn);
+      b.title = `Show line ${f.line}`;
+      b.addEventListener('click', () => editor.goTo(f.line, 1));
+      const at = document.createElement('span');
+      at.className = 'at';
+      at.textContent = ` line ${f.line}`;
+      li.append(b, at);
+      return li;
+    }),
+  );
+  const body = box.querySelector('.locals tbody');
+  const locals = stop.locals ?? [];
+  const fn = stop.stack.at(-1)?.fn;
+  body.replaceChildren(
+    ...locals.map((l) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<th></th><td class="val"><span></span></td><td class="ty"></td>`;
+      tr.cells[0].textContent = l.name;
+      tr.cells[0].title = l.name;
+      tr.cells[1].firstChild.textContent = l.value;
+      tr.cells[1].title = l.value;
+      tr.cells[2].textContent = l.type;
+      tr.cells[2].title = l.type;
+      const key = `${stop.stack.length}:${fn}:${l.name}`;
+      const before = debugging.seen.get(key);
+      if (before !== undefined && before !== l.value) tr.cells[1].classList.add('changed');
+      debugging.seen.set(key, l.value);
+      return tr;
+    }),
+  );
+  if (!locals.length) body.innerHTML = `<tr><td class="none" colspan="3">no locals here</td></tr>`;
+}
+
+/** Stop stepping: the frame is shown whole again. */
+function stopDebug() {
+  if (!debugging) return;
+  runner.endDebug();
+  closeDebug();
+}
+
+function closeDebug() {
+  if (!debugging) return;
+  debugging = null;
+  editor.setDebugLine(null);
+  $('#debugbar').hidden = true;
+  $('#timeline').hidden = !runner.paused;
+  renderDebugVars();
+  if (activeTab === 'state') renderState();
+}
+
+$('#dbg-start').addEventListener('click', () => startDebug('into'));
+$('#dbg-continue').addEventListener('click', () => debugStep('continue'));
+$('#dbg-over').addEventListener('click', () => debugStep('over'));
+$('#dbg-into').addEventListener('click', () => debugStep('into'));
+$('#dbg-out').addEventListener('click', () => debugStep('out'));
+$('#dbg-stop').addEventListener('click', stopDebug);
+
+// F10 over, F11 into, Shift+F11 out, F8 continue, Esc stops; while paused, they start stepping
+document.addEventListener('keydown', (e) => {
+  if (!runner.paused || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+  const kind = { F8: 'continue', F10: 'over', F11: e.shiftKey ? 'out' : 'into' }[e.key];
+  if (kind && (debugging || kind !== 'out')) {
+    e.preventDefault();
+    debugStep(kind);
+  } else if (e.key === 'Escape' && debugging) {
+    e.preventDefault();
+    stopDebug();
+  }
+});
 
 // ------------------------------------------------------------- recording
 
@@ -598,7 +791,8 @@ function reprofile() {
   if (!r.ok) return;
   if (runner.state === 'running') {
     quietSwap = true;
-    if (!runner.swap(r)) start(r, false);
+    if (runner.swap(r)) swapped(r);
+    else start(r, false);
   } else if (runner.state === 'done' && activeTab === 'profile') {
     start(r, true);
   }
@@ -667,7 +861,7 @@ function showSnapshot(entries, errors) {
 }
 
 function renderState() {
-  const body = $('#tab-state tbody');
+  const body = $('#tab-state > .vars tbody');
   const note = $('#tab-state .state-note');
   if (!snapshot) {
     body.innerHTML = '';
@@ -679,7 +873,11 @@ function renderState() {
     ? 'This program has no globals or arrays of its own.'
     : running
       ? 'Updated as the program runs. Click a number, a bool or a function to change it.'
-      : 'The values the program ended with.';
+      : debugging
+        ? 'Globals and arrays as they are at this point of the frame.'
+        : runner.paused
+          ? 'As they are after the frame shown. Step through it to see them change line by line.'
+          : 'The values the program ended with.';
   const names = snapshot.map((e) => e.name).join('\n');
   if (body.dataset.names !== names) {
     body.dataset.names = names;

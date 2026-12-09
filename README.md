@@ -222,7 +222,18 @@ fix shows on the exact moment it was meant for. **Resume** goes on from the fram
 frames that came after it are dropped, as are those before an edit, which the new code didn't draw. Frames that run
 again print nothing and make no sound.
 
-Every program can be rewound, without changes to the program: see [How it works](#how-it-works).
+**Step through** runs the frame shown again, line by line. The editor marks the line it's stopped before, and the
+State tab lists that function's locals, the calls that led there (click one to see its line) and the globals as they
+are at that point, while the screen shows what the frame has drawn so far. **F10** steps over a call to the next line,
+**F11** steps into it, **Shift+F11** finishes the function and stops back in its caller, and **F8** goes on to the
+next breakpoint, or to the end of the frame. Click the gutter, or press **F9** on a line, to set a breakpoint there.
+Values that changed since the last stop flash. **Esc** stops stepping and the whole frame is shown again.
+
+Stepping never changes the program: each step runs the frame again from where it started, up to the next stop. So you
+can step through the same frame as often as you like, go a frame forward and step through that one, or edit the code
+and step through the frame as the new version draws it.
+
+Every program can be rewound and stepped through, without changes to the program: see [How it works](#how-it-works).
 
 ### The editor knows your program
 
@@ -1128,10 +1139,10 @@ source ──lex──▶ tokens ──parse──▶ AST ──check──▶ t
 | [`src/codegen.js`](src/codegen.js) | Emits wasm instructions and a matching WAT listing side by side; strips dead code |
 | [`src/wasm.js`](src/wasm.js) | LEB128, section encoding, the opcode table |
 | [`src/prelude.js`](src/prelude.js) | The standard library, in Kiln |
-| [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version |
+| [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version, saves, running a frame up to a stop |
 | [`src/sound.js`](src/sound.js), [`src/synth.js`](src/synth.js) | The sound spec, and an offline synth with a WAV encoder |
 | [`src/png.js`](src/png.js), [`src/gif.js`](src/gif.js) | PNG screenshots, and animated GIFs for the CLI and the playground's GIF button |
-| [`web/`](web) | The playground: editor, worker runner with a watchdog, live edits, audio, inspector tabs (console, state, profile, WebAssembly, bytes), the guided tour, pause and rewind, GIF recording, touch controls and gamepads, and the standalone player that Export writes |
+| [`web/`](web) | The playground: editor, worker runner with a watchdog, live edits, audio, inspector tabs (console, state, profile, WebAssembly, bytes), the guided tour, pause and rewind, stepping through a frame, GIF recording, touch controls and gamepads, and the standalone player that Export writes |
 | [`scripts/build.js`](scripts/build.js) | A 40-line bundler, then inlines everything into one HTML file |
 
 A few details I enjoyed:
@@ -1190,6 +1201,18 @@ A few details I enjoyed:
   back through them costs one load each, and only the first step into each stretch of 30 runs frames. Twenty seconds
   of an example take up to 24 MB, most of it the screen, which changes every frame. The tests seek every example to
   many frames, forwards and backwards, and compare the pixels with a straight run.
+- **Stepping is rewinding with a stop.** With `compile(src, { debug: true })`, codegen puts a call to an imported
+  `__step(id)` before every statement of your functions (and before each test of a loop), and `__enter(fn)` and
+  `__leave()` around their bodies, so the host knows the call stack. `__step` answers 0 to go on, or an address to
+  stop: the function then writes each variable in scope to that address, leaf by leaf, and calls `__stop`, which
+  throws out of the frame. The result's `debug.steps[id]` says the line and where each variable went, so
+  `debugFrame()` in [`src/runtime.js`](src/runtime.js) can read them back. To step, the worker loads the save of the
+  frame before into a debug build of the same program (after checking that both keep their state in the same places)
+  and runs the frame again up to a goal: step into stops at the next statement, step over at the next one no deeper
+  in the call stack, step out at the next one less deep, continue only at a breakpoint. A debug build inlines nothing
+  and keeps each variable's wasm local until its scope ends, so every function can be stopped in and every variable
+  read; the build that runs normally is the same as before, byte for byte. A frame of `raymarch.kiln` is ten
+  million steps and runs again in about a quarter of a second.
 - **Exhaustiveness is the usefulness algorithm.** The checker turns patterns into trees of constructors (variants,
   structs, int intervals) and asks, arm by arm, whether an arm is *useful*: whether it matches some value no arm
   above it does (Maranget, *Warnings for pattern matching*, 2007). It specializes the rows by each constructor and
@@ -1296,7 +1319,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 398 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 407 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -1314,7 +1337,8 @@ Floats can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. A
 checked once something uses it. Tuples have no methods or operator methods of their own (write a struct for that), and
 `+=` can't assign to a tuple of places. Locals are reused at statement granularity, not per instruction, and source
 maps are per statement too, not per expression. Live edits match state by name, so renaming a global resets it. The
-formatter keeps your line breaks: it doesn't wrap long lines or join short ones.
+formatter keeps your line breaks: it doesn't wrap long lines or join short ones. The debugger steps through
+`frame()` of a paused program; it can't stop `main()` or `audio()`, break while the program runs, or change a local.
 
 ## License
 

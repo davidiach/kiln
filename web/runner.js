@@ -10,7 +10,7 @@ const START_LIMIT_MS = 10000;
 const FRAME_LIMIT_MS = 3000;
 
 export class Runner {
-  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState, onSwap, onSnapshot, onProfile, onTimeline }) {
+  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState, onSwap, onSnapshot, onProfile, onTimeline, onDebug }) {
     this.audio = audio;
     this.canvas = canvas;
     this.width = width;
@@ -37,6 +37,8 @@ export class Runner {
     // Pausing and rewinding: while paused no frames run, and the worker can
     // show any frame of its history. `timeline` is { first, cur, last, t, tLast }.
     this.onTimeline = onTimeline;
+    // Stepping through the frame shown, while paused: where each step stopped.
+    this.onDebug = onDebug;
     this.paused = false;
     this.timeline = null;
     this.queue = []; // pause, seek and resume messages waiting for the worker
@@ -136,6 +138,24 @@ export class Runner {
     if (!this.paused) return;
     this.queue = this.queue.filter((m) => m.type !== 'seek'); // only the latest matters
     this.queue.push({ type: 'seek', frame });
+  }
+
+  /**
+   * While paused, run the frame shown again up to the statement `goal` picks
+   * (see debugFrame in runtime.js), with `compiled`, a { debug: true } build
+   * of the program, given the first time. onDebug gets where it stopped.
+   */
+  debug(compiled, goal) {
+    if (!this.paused) return false;
+    const msg = { type: 'debug', goal };
+    if (compiled) msg.program = { ...this.programOf(compiled), debug: compiled.debug };
+    this.queue.push(msg);
+    return true;
+  }
+
+  /** Stop stepping: the frame shown is drawn whole again. */
+  endDebug() {
+    if (this.paused) this.queue.push({ type: 'debug-end' });
   }
 
   /** Go on from the frame shown; the clock picks up at its time. */
@@ -259,6 +279,8 @@ export class Runner {
         this.timeline = msg.at;
         this.onTimeline?.(msg.at);
       }
+    } else if (msg.type === 'debugged') {
+      this.onDebug?.(msg.stop, msg.frame);
     } else if (msg.type === 'resumed') {
       // the next frame comes one frame after the one shown, wherever the clock was
       const t = msg.at?.t ?? this.lastT;

@@ -62,6 +62,12 @@ export const IMPORTS = {
   __trap: { params: [I, I], ret: 'void' },
   __trap_bounds: { params: [I, I, I, I], ret: 'void' },
   __sound: { params: [F, I, F, F, F, F], ret: 'void' },
+  // a program compiled with { debug: true } asks before each statement whether
+  // to stop there (see debugFrame in runtime.js), and says when calls begin and end
+  __step: { params: [I], ret: I },
+  __stop: { params: [], ret: 'void' },
+  __enter: { params: [I], ret: 'void' },
+  __leave: { params: [], ret: 'void' },
 };
 
 export const SPECIAL = new Set(['print', 'select', 'len']);

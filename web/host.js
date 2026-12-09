@@ -1,7 +1,7 @@
 // Runs a compiled Kiln program and reports back through `post`.
 // Used inside a Web Worker, or directly on the main thread as a fallback.
 
-import { instantiate, explainError, transferState, inspectState, pokeState, takeProfile, seededRandom, saveState, loadState } from '../src/runtime.js';
+import { instantiate, explainError, transferState, inspectState, pokeState, takeProfile, seededRandom, saveState, loadState, debugFrame } from '../src/runtime.js';
 import { MAX_SOUNDS_PER_FRAME } from '../src/sound.js';
 
 const MAX_LINES = 400;
@@ -192,6 +192,60 @@ export function createHost(post) {
   };
   const where = () => (history ? { first: history.first, cur: history.cur, last: history.last, t: timeOf(history.cur), tLast: timeOf(history.last) } : null);
 
+  // ----------------------------------------------------------- debugging
+  // Stepping through the frame shown, n: a build of the same program with
+  // { debug: true } runs frame n again, from a save of frame n - 1, up to the
+  // statement asked for (see debugFrame). Every step starts over from that
+  // save, so going on is the same as running further. The program itself
+  // stays at frame n the whole time.
+  let dbg = null; // { inst, n, start, random }
+  /** Whether two builds keep their state in the same places, so one's save can be loaded into the other. */
+  const sameLayout = (a, b) => {
+    const pick = (st) => JSON.stringify([st.strings, st.functions, st.arrays.map((x) => [x.name, x.addr]), st.globals.map((g) => [g.name, g.exports])]);
+    return !!a && !!b && pick(a) === pick(b);
+  };
+  const debugStep = async (msg) => {
+    const h = history;
+    if (!inst || !h) return { error: 'only a program that is paused can be stepped through' };
+    const n = h.cur;
+    if (n <= h.first) return { error: "this frame's start isn't kept: go a frame forward first" };
+    if (msg.program) {
+      if (!sameLayout(msg.program.state, inst.compiled.state)) return { error: 'run the program again to step through this version of it' };
+      const di = await instantiate(msg.program, { print, input, sound, random, startTime: timeOf(n), sampleRate: audioRate });
+      dbg = { inst: di, n: -1 };
+    }
+    if (!dbg) return { error: 'not stepping through a frame' };
+    if (dbg.n !== n) {
+      // the state frame n starts from
+      const live = random.state();
+      replaying = true;
+      try {
+        seek(n - 1);
+        dbg.start = saveState(inst);
+        dbg.random = random.state();
+        seek(n);
+      } finally {
+        replaying = false;
+        random.setState(live);
+      }
+      dbg.n = n;
+    }
+    const e = h.log[n - h.first - 1];
+    const live = { input: { ...input }, random: random.state() };
+    replaying = true;
+    try {
+      loadState(dbg.inst, dbg.start);
+      random.setState(dbg.random);
+      setInput(e.input);
+      for (const p of e.pokes) pokeState(dbg.inst, p.name, p.value);
+      return debugFrame(dbg.inst, e.t, msg.goal);
+    } finally {
+      replaying = false;
+      Object.assign(input, live.input);
+      random.setState(live.random);
+    }
+  };
+
   return {
     /** What the history holds: its saves' bytes (pages that didn't change between saves are shared, so they
      * count once), and how many frames seeking has run again so far. */
@@ -302,6 +356,24 @@ export function createHost(post) {
           resetProfile();
         }
         post({ type: 'resumed', at: where() });
+      } else if (msg.type === 'debug') {
+        try {
+          const stop = await debugStep(msg);
+          const di = dbg?.inst;
+          // the screen and the globals as they are at that point of the frame
+          const px = di?.hasScreen ? di.pixels(new Uint8ClampedArray(di.width * di.height * 4)) : null;
+          let state;
+          try {
+            state = di ? inspectState(di) : undefined;
+          } catch {}
+          post({ type: 'debugged', stop, frame: dbg?.n, pixels: px, state, ...flush() }, px ? [px.buffer] : []);
+        } catch (e) {
+          fail(e);
+        }
+      } else if (msg.type === 'debug-end') {
+        dbg = null;
+        const px = pixels();
+        post({ type: 'seeked', at: where(), pixels: px, state: inst ? snapshot() : undefined, ...flush() }, px ? [px.buffer] : []);
       } else if (msg.type === 'rate') {
         audioRate = msg.rate; // the audio device's rate, known once sound is enabled
       }

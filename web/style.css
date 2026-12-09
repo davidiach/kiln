@@ -30,6 +30,8 @@ LAYOUT  editor left, screen + tabs right; stacked screen-first below 980px
   --c: light-dark(#8a8f9c, #5d6888);
   --f: light-dark(#6b3fd8, #c4a8ff);
   --u: light-dark(#9a5200, #ffc47a);
+  --dbg: light-dark(#e0a800, #ffd24a); /* the line a frame is stopped before */
+  --dbg-line: light-dark(#ffd84a4d, #ffd24a26);
   --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --code-size: 13.5px;
@@ -228,7 +230,12 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   user-select: none;
 }
 .gutter-inner { padding: 10px 8px 10px 0; }
-.gutter-inner div { height: var(--code-line); }
+.gutter { cursor: pointer; }
+.gutter-inner div { height: var(--code-line); position: relative; }
+.gutter-inner .bp::before { content: ''; position: absolute; left: 5px; top: calc(50% - 4.5px); width: 9px; height: 9px; border-radius: 50%; background: var(--err); }
+.gutter-inner .cur { background: var(--dbg-line); color: var(--ink); font-weight: 600; }
+.debug-line { position: absolute; left: 0; right: 0; background: var(--dbg-line); box-shadow: inset 3px 0 var(--dbg); pointer-events: none; }
+.debug-line.error { background: color-mix(in srgb, var(--err) 16%, transparent); box-shadow: inset 3px 0 var(--err); }
 .gutter-inner .bad { color: var(--err); font-weight: 600; box-shadow: inset 3px 0 var(--err); }
 .gutter-inner .hot { background: linear-gradient(to left, rgba(255, 98, 0, calc(0.1 + 0.55 * var(--heat))), rgba(255, 98, 0, calc(0.1 + 0.55 * var(--heat))) calc(100% * var(--heat)), transparent calc(100% * var(--heat))); color: var(--ink); }
 .code { position: relative; flex: 1; overflow: hidden; }
@@ -488,6 +495,44 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .tl-step:disabled { opacity: 0.4; cursor: default; }
 .tl-step svg { width: 12px; height: 12px; fill: currentColor; }
 .tl-label { font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 15ch; text-align: right; }
+.tl-debug {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tl-debug:disabled { opacity: 0.4; cursor: default; }
+.tl-debug svg, .debugbar .tl-step svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.tl-debug svg circle, .debugbar .tl-step svg .fill { fill: currentColor; stroke: none; }
+.debugbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--dbg) 14%, transparent);
+  font-size: 13px;
+  color: var(--muted);
+}
+.debugbar[hidden] { display: none; }
+.debugbar .tl-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+.debug-vars { margin-bottom: 6px; }
+.debug-where { margin: 0 0 6px; color: var(--ink); }
+.debug-where.error { color: var(--err); }
+.debug-stack { list-style: none; padding: 0; margin: 0 0 8px; font: 12.5px/1.6 var(--mono); }
+.debug-stack button { font: inherit; color: var(--cobalt); background: none; border: 0; padding: 0; cursor: pointer; }
+.debug-stack button:hover { text-decoration: underline; }
+.debug-stack .innermost button { font-weight: 600; }
+.debug-stack .at { color: var(--muted); }
+.globals-head { font: 600 11.5px/1.4 var(--sans); text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 12px 0 2px; }
 .rec-btn { font-variant-numeric: tabular-nums; }
 .rec-btn svg { width: 16px; height: 16px; fill: currentColor; }
 .rec-btn[data-on='true'] { color: var(--err); border-color: var(--err); font-weight: 600; }
@@ -596,6 +641,9 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 }
 @media (max-width: 600px) {
   .tagline { display: none; }
+  .tl-debug { padding: 0 7px; }
+  .tl-debug .label { display: none; } /* the title says what it does */
+  .timeline .tl-label { min-width: 0; }
   .top { gap: 10px; }
   .actions { width: 100%; }
   .actions select { flex: 1; max-width: none; }

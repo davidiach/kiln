@@ -171,12 +171,23 @@ export async function instantiate(compiled, opts = {}) {
       const info = compiled.traps[site];
       throw new KilnRuntimeError(trapMessage(info, lo, { lo, hi, len }), info);
     },
+    // a program compiled with { debug: true }: see debugFrame()
+    __step: (id) => hooks.step(id),
+    __stop: () => hooks.stop(),
+    __enter: (f) => hooks.enter(f),
+    __leave: () => hooks.leave(),
   };
+  const hooks = idleHooks();
 
   const { instance } = await WebAssembly.instantiate(compiled.binary, { env });
   memory = instance.exports.memory;
-  return new KilnInstance(instance, compiled, input, clock, audioRate);
+  const inst = new KilnInstance(instance, compiled, input, clock, audioRate);
+  inst.debugHooks = hooks;
+  return inst;
 }
+
+/** What a debug build's calls to the host do when nothing is stepping through it: go on. */
+const idleHooks = () => ({ step: () => 0, stop: () => {}, enter: () => {}, leave: () => {} });
 
 export class KilnInstance {
   constructor(instance, compiled, input, clock, audioRate = { value: 44100 }) {
@@ -707,6 +718,91 @@ function show(d, v, arrays) {
   return `${d.enum}.${variant[0]}${fields.length ? `(${fields.join(', ')})` : ''}`;
 }
 
+/** Reading values of each leaf type out of a program's memory: str and function values by what they point to. */
+function memoryReader(inst) {
+  const st = inst.compiled.state;
+  const mem = inst.exports.memory;
+  const view = new DataView(mem.buffer);
+  const text = (ptr) => decoder.decode(new Uint8Array(mem.buffer, ptr + 4, view.getInt32(ptr, true)));
+  const fnName = (idx) => (idx === 0 ? null : st?.functions[idx - 1]?.[0] ?? `#${idx}`);
+  const read = (addr, t) =>
+    t === 'float' ? view.getFloat64(addr, true)
+    : t === 'str' ? text(view.getInt32(addr, true))
+    : isVectorType(t) ? new Uint8Array(mem.buffer.slice(addr, addr + 16))
+    : isFnTypeName(t) ? fnName(view.getInt32(addr, true))
+    : view.getInt32(addr, true);
+  return { view, text, fnName, read };
+}
+
+// ------------------------------------------------------------- debugging
+
+const STOP = Symbol('stop');
+
+/**
+ * Run frame(t) of a program compiled with { debug: true } up to the statement
+ * `goal` picks, and say what's there. Steps are counted from the start of the
+ * frame, so the same goal from the same state stops at the same place.
+ *
+ *   goal = { after, depth, lines }: the first step after `after` steps that's
+ *   at most `depth` calls deep (Infinity: any step; -1: none), or on one of
+ *   `lines` (breakpoints, a Set of line numbers).
+ *
+ * Returns { done: true, steps } if the frame ends first, { error, line, steps }
+ * if it stops with a runtime error, or { step, id, line, col, depth, stack,
+ * locals } where it stopped: `step` counts from 1, `stack` lists the calls
+ * from the outermost as { fn, line }, and `locals` the variables in scope as
+ * { name, type, value }. Memory is left as the program had it there, mid-frame.
+ */
+export function debugFrame(inst, t, goal) {
+  const d = inst.compiled.debug;
+  if (!d) throw new Error('debugFrame needs a program compiled with { debug: true }');
+  const hooks = inst.debugHooks;
+  const vectors = inst.compiled.state?.vectors ?? 0;
+  const scratch = align16(inst.dataEnd) + 16 * vectors + 16;
+  ensure(inst.exports.memory, scratch + d.bytes);
+  const stack = [];
+  let steps = 0;
+  let stopped = null;
+  hooks.enter = (f) => stack.push({ fn: d.fns[f], line: 0 });
+  hooks.leave = () => stack.pop();
+  hooks.step = (id) => {
+    steps++;
+    const s = d.steps[id];
+    const top = stack.at(-1);
+    if (top) top.line = s.line;
+    if (steps <= goal.after) return 0;
+    if (stack.length <= goal.depth || goal.lines?.has(s.line)) {
+      stopped = { id, step: steps, depth: stack.length, stack: stack.map((f) => ({ ...f })) };
+      return scratch;
+    }
+    return 0;
+  };
+  hooks.stop = () => {
+    throw STOP;
+  };
+  inst.clock.now = t;
+  try {
+    if (inst.hasFrame) inst.exports.frame(t);
+  } catch (e) {
+    if (e !== STOP) {
+      const err = explainError(e, inst.positions);
+      return { error: err.message, line: err.line, steps, stack: stack.map((f) => ({ ...f })) };
+    }
+  } finally {
+    Object.assign(hooks, idleHooks());
+  }
+  if (!stopped) return { done: true, steps };
+  const s = d.steps[stopped.id];
+  const { read } = memoryReader(inst);
+  const arrays = inst.compiled.state?.arrays ?? [];
+  const locals = s.locals.map((l) => {
+    const leaves = leavesOf(l.type);
+    const value = decode(l.type, (i) => read(scratch + l.offs[i], leaves[i]));
+    return { name: l.name, type: typeName(l.type), value: show(l.type, value, arrays) };
+  });
+  return { ...stopped, line: s.line, col: s.col, loop: s.loop, locals };
+}
+
 /**
  * A snapshot of a program's own globals and arrays, for display: each with
  * its name, type and value as text. An array of enums is summed up by how
@@ -717,16 +813,7 @@ export function inspectState(inst, { items = 8 } = {}) {
   const st = inst.compiled.state;
   if (!st) return [];
   const vectors = saveVectors(inst);
-  const mem = inst.exports.memory;
-  const view = new DataView(mem.buffer);
-  const text = (ptr) => decoder.decode(new Uint8Array(mem.buffer, ptr + 4, view.getInt32(ptr, true)));
-  const fnName = (idx) => (idx === 0 ? null : st.functions[idx - 1]?.[0] ?? `#${idx}`);
-  const read = (addr, t) =>
-    t === 'float' ? view.getFloat64(addr, true)
-    : t === 'str' ? text(view.getInt32(addr, true))
-    : isVectorType(t) ? new Uint8Array(mem.buffer.slice(addr, addr + 16))
-    : isFnTypeName(t) ? fnName(view.getInt32(addr, true))
-    : view.getInt32(addr, true);
+  const { view, text, fnName, read } = memoryReader(inst);
   const out = [];
   for (const g of st.globals) {
     if (g.origin !== 'user') continue;

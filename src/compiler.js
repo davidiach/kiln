@@ -30,6 +30,10 @@ const now = () => (typeof performance !== 'undefined' ? performance.now() : Date
  * options.profile: count how many times each statement runs, in memory, and
  * describe the counters in the result's `profile` (see takeProfile and
  * profileLines in runtime.js). The playground's Profile tab uses it.
+ * options.debug: before each statement of your own code, ask the host whether
+ * to stop there and hand over the locals, and say when calls begin and end,
+ * so a frame can be stepped through line by line (see debugFrame in
+ * runtime.js). The result's `debug` describes each place it can stop.
  *
  * The result's `sourceMap` maps every instruction back to its Kiln line; see
  * withSourceMapURL() to point a binary at it.
