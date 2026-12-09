@@ -462,10 +462,11 @@ match key {
 
 - A variant is made like `Shape.Circle(Vec2(0.0, 0.0), 2.0)` or `Dir.Up`, and **prints the same way**. `==` and `!=`
   compare the variant and its fields. An enum whose variants carry no fields converts to its index with `as int`.
-- `match` works on **enums, ints and bools**, as a statement (each arm runs a block or one statement) or as an
-  expression (each arm gives a value, and an int arm next to a float arm becomes a float).
-- Patterns: a variant with names for its fields (`Circle(c, r)`, `Circle(c, ..)`, or a bare `Circle` for any circle),
-  numbers, ranges, constants, `true`/`false`, `_`, alternatives with `|`, and a guard after `if`.
+- `match` works on **enums, ints, bools and structs**, as a statement (each arm runs a block or one statement) or as
+  an expression (each arm gives a value, and an int arm next to a float arm becomes a float).
+- Patterns: a variant with a pattern for each field (`Circle(c, r)`, `Circle(c, ..)`, or a bare `Circle` for any
+  circle), numbers, ranges (`1..=9`, `0..10`, and open ones like `..=-1` and `10..`), constants, `true`/`false`, `_`,
+  a name, `name @ pattern`, alternatives with `|`, and a guard after `if`. Fields take patterns too: see below.
 - **The checker makes sure every value is handled** and that no arm comes too late to ever run, and says what's missing:
 
   ```
@@ -478,6 +479,47 @@ match key {
 - Enums can have methods (`var self` too, for state machines) and operators. They can be locals, parameters, return
   values, struct fields, globals, constants and array elements. A zeroed enum holds its first variant with zero fields.
   An enum can't contain itself, because there is no heap.
+
+#### Patterns inside fields
+
+A field's pattern can be anything a match takes, so a pattern can look as deep into a value as it likes:
+
+```rust
+enum Cmd { Move(dir: Dir, steps: int), Turn(Dir), Wait(int), Stop }
+struct P { x: int, y: int }
+
+fn say(c: Cmd) -> str {
+  return match c {
+    Move(Up | Down, 0) => "still",           // a variant of the field's enum; | inside a field
+    Move(Up, n @ 1..=3) => "up a bit",       // name @ pattern binds what the pattern matched
+    Move(Down, ..=-1) => "down, backwards",  // open ranges
+    Move(d, _) => "moving",
+    Turn(Left) | Wait(0) | Stop => "nothing much",
+    Turn(_) | Wait(_) => "busy",
+  };
+}
+
+match p {                                    // structs match by their fields, in order
+  P(0, 0) => print("origin");
+  P(0, _) | P(_, 0) => print("on an axis");
+  P(x, y) => print(x, y);
+}
+```
+
+- In an enum field, a capitalized name must be one of the enum's variants (`Move(Lfet, _)` is an error that suggests
+  `Left`); a lower-case one binds the field. Floats, strings and vectors can't be compared in a pattern: bind them and
+  test them in a guard.
+- **The checker sees through fields.** It lists every value no arm handles, as patterns you can paste in:
+
+  ```
+  error: this match doesn't handle Cmd.Move(Down, ..=-1), Cmd.Move(Left, _), Cmd.Move(Right, _) and Cmd.Wait(..)
+    = help: add Move(Down, ..=-1) => ..., Move(Left, _) => ..., Move(Right, _) => ..., ..., or _ => ... for everything else
+  ```
+
+  An arm that only handles values the arms above it already handle is an error, as before.
+- A match whose patterns look inside fields tests the fields after the tag, with comparisons and-ed and or-ed
+  together without branches, and falls through to the next arm when they differ, like a guard. A match whose patterns
+  don't still compiles to one jump table; the examples compile to the same bytes as before nested patterns existed.
 
 An enum is flattened like a struct: a **tag** says which variant it is, followed by **slots** the variants share.
 Each variant puts its fields' leaves into slots of their types, so `Shape` needs four floats, not seven. Its
@@ -868,6 +910,16 @@ A few details I enjoyed:
   back through them costs one load each, and only the first step into each stretch of 30 runs frames. Twenty seconds
   of an example take up to 24 MB, most of it the screen, which changes every frame. The tests seek every example to
   many frames, forwards and backwards, and compare the pixels with a straight run.
+- **Exhaustiveness is the usefulness algorithm.** The checker turns patterns into trees of constructors (variants,
+  structs, int intervals) and asks, arm by arm, whether an arm is *useful*: whether it matches some value no arm
+  above it does (Maranget, *Warnings for pattern matching*, 2007). It specializes the rows by each constructor and
+  recurses into the fields. Ints and bools are cut into the intervals no pattern in the column splits, so
+  `0 | 5..=9` leaves `..=-1`, `1..=4` and `10..` to check, and missing intervals with the same remainder merge into one
+  pattern like `(..=-1 | 1..)`. The values it finds unhandled are the error message. A budget of 200,000 steps turns
+  a pathological match into an error instead of a frozen editor. The tests generate 400 random matches over nested
+  enums, structs, ints and bools and compare with brute force: the arms that can never run, whether values are
+  missed, the arm the compiled code picks for every value, and that adding the suggested arms completes the match.
+  Matches that don't look inside fields keep the simpler interval check and their messages.
 - **Traps know where they came from.** Bounds and division checks call an imported `__trap(site, value)`; the site
   indexes a table the compiler emits, so the runtime can say *which* array, *what* index and *which line*.
 - **Source maps.** Codegen records the Kiln statement behind every instruction. Inlined code keeps the line of the
@@ -912,7 +964,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 292 tests: language semantics, structs, enums and match, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 301 tests: language semantics, structs, enums and match, nested patterns, slices, function values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -924,8 +976,8 @@ from the default branch (enable it under *Settings → Pages → Source: GitHub 
 
 Kiln is deliberately small. There are no closures (function values are top-level functions only), generics,
 interfaces, heap allocation, string concatenation or modules; arrays are global and fixed-size (slices can point into them, but there's nothing like a growable list). The inliner only handles single-expression bodies, and SIMD has
-no 64-bit integer lanes, so `f64x2` has no bit-casts. Enums can't be generic (there's no `Option<T>`), and a pattern
-can't look inside a field (`Circle(_, 0.0)`); use a guard instead. Locals are reused at statement granularity, not per
+no 64-bit integer lanes, so `f64x2` has no bit-casts. Enums can't be generic (there's no `Option<T>`), and floats
+can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. Locals are reused at statement granularity, not per
 instruction, and source maps are per statement too, not per expression. Live edits match state by name, so renaming a
 global resets it.
 

@@ -130,14 +130,11 @@ fn update(x: int, y: int) {
         set(x, y, Cell.Fire(life - 1));
       }
     }
+    Smoke(..=0) => set(x, y, Cell.Air);     // smoke that has run out clears
     Smoke(life) => {
-      if life <= 0 {
-        set(x, y, Cell.Air);
-      } else {
-        set(x, y, Cell.Smoke(life - 1));
-        let d = random(3) - 1;
-        if get(x + d, y - 1) == Cell.Air { sink(x, y, x + d, y - 1); }
-      }
+      set(x, y, Cell.Smoke(life - 1));
+      let d = random(3) - 1;
+      if get(x + d, y - 1) == Cell.Air { sink(x, y, x + d, y - 1); }
     }
   }
 }

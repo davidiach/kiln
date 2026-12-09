@@ -453,17 +453,32 @@ class Parser {
   }
 
   /**
-   * Patterns: _  42  -1  'a'..='z'-style ranges (1..=9, 0..10)  true  false
-   * a constant's name, a name to bind, or an enum variant: Circle, Circle(c, r),
-   * Circle(_, r), Circle(c, ..), Shape.Circle(..).
+   * Patterns: _  42  -1  ranges (1..=9, 0..10, ..=-1, 10..)  true  false
+   * a constant's name, a name to bind, name @ pattern, (a | b), or an enum
+   * variant or a struct with a pattern for each field: Circle, Shape.Circle,
+   * Circle(c, r), Circle(_, ..), Move(Up | Down, 1..=3), Vec2(x, 0).
    */
   pattern() {
     const t = this.peek();
     if (t.kind === 'string') throw this.error("strings can't be matched", t, 'compare characters with s[i] instead');
-    if (t.kind === 'float') throw this.error("floats can't be matched", t, 'match works on ints, bools and enums; for floats use if / else if with comparisons');
+    if (t.kind === 'float') {
+      throw this.error("floats can't be matched", t, 'match works on ints, bools, enums and structs; bind a float with a name and test it in a guard: Circle(c, r) if r > 1.0 => ...');
+    }
     if (t.kind === 'keyword' && (t.text === 'true' || t.text === 'false')) {
       this.next();
       return { kind: 'PBool', value: t.text === 'true', span: t };
+    }
+    if (this.is('(')) {
+      this.next();
+      const inner = this.alternatives();
+      this.expect(')', 'to close the pattern');
+      return inner;
+    }
+    if (this.is('..') || this.is('..=')) {
+      // a range open at the bottom: ..=-1 is every int up to -1, ..10 every int below 10
+      const inclusive = this.next().text === '..=';
+      const hi = this.patternInt();
+      return { kind: 'PRange', lo: null, hi, inclusive, span: join(t, hi.span) };
     }
     if (t.kind === 'int' || (t.kind === 'punct' && t.text === '-')) {
       const lo = this.patternInt();
@@ -474,6 +489,11 @@ class Parser {
       if (t.text === '_') return { kind: 'PWild', span: t };
       const path = [t.text];
       let last = t;
+      if (this.is('@')) {
+        this.next();
+        const pat = this.pattern();
+        return { kind: 'PAt', name: t.text, pat, span: join(t, pat.span) };
+      }
       while (this.eat('.')) {
         last = this.ident('a variant name');
         path.push(last.text);
@@ -486,21 +506,14 @@ class Parser {
         args = [];
         while (!this.is(')')) {
           const a = this.peek();
-          if (this.eat('..')) {
+          // a lone '..' skips the remaining fields; '..5' is a range
+          if (this.is('..') && ([')', ','].includes(this.peek(1).text) || this.peek(1).kind === 'eof')) {
+            this.next();
             rest = true;
             if (!this.is(')')) throw this.error("'..' skips the remaining fields, so it must come last", a);
             break;
           }
-          if (a.kind === 'ident' && a.text === '_') {
-            this.next();
-            args.push({ kind: 'PWild', span: a });
-          } else if (a.kind === 'ident') {
-            this.next();
-            args.push({ kind: 'PBind', name: a.text, span: a });
-          } else {
-            throw this.error(`expected a name, '_' or '..' for a field, found ${this.describe(a)}`, a,
-              'a variant pattern names its fields, like Circle(c, r); check values with a guard: Circle(c, r) if r > 1.0 => ...');
-          }
+          args.push(this.alternatives());
           if (!this.eat(',')) break;
         }
         last = this.expect(')', 'to close the pattern');
@@ -508,7 +521,16 @@ class Parser {
       return { kind: 'PName', path, args, rest, span: join(t, last) };
     }
     throw this.error(`expected a pattern, found ${this.describe(t)}`, t,
-      'patterns are numbers (1), ranges (1..=5), true / false, enum variants (Circle(c, r)) or _ for anything else');
+      'patterns are numbers (1), ranges (1..=5), true / false, enum variants (Circle(c, r)), structs (Vec2(x, y)) or _ for anything else');
+  }
+
+  /** A pattern, or several separated by '|': inside a field's parentheses or a pair of parentheses. */
+  alternatives() {
+    const first = this.pattern();
+    if (!this.is('|')) return first;
+    const alts = [first];
+    while (this.eat('|')) alts.push(this.pattern());
+    return { kind: 'POr', alts, span: join(first.span, alts[alts.length - 1].span) };
   }
 
   patternInt() {
@@ -530,7 +552,13 @@ class Parser {
 
   maybeRange(lo, first) {
     if (this.is('..') || this.is('..=')) {
-      const inclusive = this.next().text === '..=';
+      const op = this.next();
+      const inclusive = op.text === '..=';
+      const n = this.peek();
+      if (!inclusive && !(n.kind === 'int' || n.kind === 'ident' || (n.kind === 'punct' && n.text === '-'))) {
+        // open at the top: 10.. is every int from 10 up
+        return { kind: 'PRange', lo, hi: null, inclusive: false, span: join(first, op) };
+      }
       const hi = this.patternInt();
       return { kind: 'PRange', lo, hi, inclusive, span: join(first, hi.span) };
     }

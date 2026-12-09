@@ -138,6 +138,13 @@ const INLINE_MAX_DEPTH = 4;
 // calls (f calls g twice, g calls h twice, ...) can't blow up its size.
 const INLINE_BUDGET = 1000;
 
+/** The scrutinee leaves a match arm's field test reads. */
+function testLeaves(test) {
+  if (!test) return [];
+  if (test.leaf !== undefined) return [test.leaf];
+  return (test.and ?? test.or).flatMap(testLeaves);
+}
+
 /** Size of an expression tree, for the inliner's budget. */
 function exprSize(e) {
   if (!e || typeof e !== 'object') return 0;
@@ -1538,6 +1545,7 @@ class FnGen {
     const dispatch = arms.length > 1 || arms.some((a) => a.guard);
     const needed = new Set(dispatch ? [0] : []);
     for (const a of arms) for (const b of a.bindings) for (const l of b.leaves) needed.add(l);
+    for (const a of arms) for (const l of testLeaves(a.test)) needed.add(l);
     const { locals, temps } = this.scrutinee(node, needed);
     for (const a of arms) for (const b of a.bindings) this.slots.set(b.sym, b.leaves.map((l) => locals[l]));
     const end = {};
@@ -1570,6 +1578,11 @@ class FnGen {
         if (!(arm.cases.length === 1 && arm.cases[0][0] === lo && arm.cases[0][1] === hi)) {
           this.testCases(arm.cases, locals[0], true);
           this.brIf(next, 'no match: next arm');
+        }
+        if (arm.test) {
+          this.patternTest(arm.test, locals);
+          this.emit('i32.eqz');
+          this.brIf(next, 'fields differ: next arm');
         }
         if (arm.guard) {
           this.expr(arm.guard);
@@ -1647,7 +1660,7 @@ class FnGen {
    */
   matchTable(node) {
     const arms = node.arms;
-    if (arms.some((a) => a.guard)) return null;
+    if (arms.some((a) => a.guard || a.test) || isStruct(node.scrutinee.type)) return null;
     const [slo, shi] = node.space;
     let min = slo;
     let max = shi;
@@ -1665,6 +1678,20 @@ class FnGen {
     const E = node.scrutinee.type;
     const note = isEnum(E) ? E.variants.map((v) => v.name).join(' ') : null;
     return { min, targets, otherwise, note };
+  }
+
+  /**
+   * Push whether the scrutinee's leaves pass a pattern's test (see patTest in
+   * the checker): every check is a few comparisons of locals, so and / or
+   * evaluate both sides instead of branching.
+   */
+  patternTest(test, locals) {
+    if (test.leaf !== undefined) return this.testCases(test.cases, locals[test.leaf]);
+    const parts = test.and ?? test.or;
+    parts.forEach((p, i) => {
+      this.patternTest(p, locals);
+      if (i) this.emit(test.and ? 'i32.and' : 'i32.or');
+    });
   }
 
   /**

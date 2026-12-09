@@ -1913,12 +1913,17 @@ class Checker {
   // ------------------------------------------------------------------ match
 
   /**
-   * Check a match statement (asExpr false) or expression. Every arm gets
-   * `cases`, the values it handles as [lo, hi] intervals (enum tags, ints, or
-   * 0 and 1 for bools), and `bindings`, the names its pattern binds with the
-   * scrutinee leaves each one reads. Arms must all be reachable, and together
-   * they must handle every value. Arms with a guard don't count towards that,
-   * since their guard may be false.
+   * Check a match statement (asExpr false) or expression. Each arm's patterns
+   * become `pat`, a tree the exhaustiveness check reads (see `witnesses`), and
+   * the arm gets `cases`, the values of the matched value's first leaf it can
+   * take as [lo, hi] intervals (enum tags, ints, or 0 and 1 for bools), `test`,
+   * what its fields must hold on top of that (null if nothing), and `bindings`,
+   * the names it binds with the scrutinee leaves each one reads.
+   *
+   * Arms must all be reachable, and together they must handle every value.
+   * Arms with a guard don't count towards that, since their guard may be
+   * false. A match whose patterns don't look inside fields ("flat") is
+   * checked with intervals alone; others with the usefulness algorithm.
    */
   match(node, asExpr) {
     if (!this.fn) {
@@ -1926,68 +1931,49 @@ class Checker {
       return 'error';
     }
     const st = this.expr(node.scrutinee);
-    let space = null; // every value the scrutinee can have
+    let space = null; // every value the scrutinee's first leaf can have
     if (isEnum(st)) space = [0, st.variants.length - 1];
     else if (st === 'int') space = [INT_MIN, INT_MAX];
     else if (st === 'bool') space = [0, 1];
+    else if (isStruct(st)) space = [0, 0]; // one shape: everything is in its fields
     else if (st !== 'error') {
-      let hint = 'match works on ints, bools and enums';
+      let hint = 'match works on ints, bools, enums and structs';
       if (st === 'float') hint += '; for floats use if / else if with comparisons';
-      else if (isStruct(st)) hint += `; match one of its fields instead, like match ${describeTarget(node.scrutinee)}.${st.fields[0]?.name} { ... }`;
       else if (st === 'str') hint = "strings can't be matched; compare characters with s[i] instead";
       this.err(`can't match on ${article(st)}`, node.scrutinee.span, hint);
     }
     node.space = space;
-    let covered = [];
+    const leaves = [...Array(Math.max(1, leafCount(st))).keys()];
     const types = [];
     for (const arm of node.arms) {
       this.scopes.push(new Map());
       arm.cases = [];
       arm.bindings = [];
-      if (space) for (const p of arm.patterns) this.pattern(p, st, arm, node);
-      else {
+      arm.test = null;
+      arm.pat = ANY;
+      const alts = arm.patterns.flatMap(flattenOr);
+      if (space) {
+        const cx = { arm, node, inAlt: alts.length > 1, top: true };
+        const pats = alts.map((p) => this.lowerPattern(p, st, leaves, cx));
+        arm.pat = pats.length === 1 ? pats[0] : { k: 'or', alts: pats };
+        arm.cases = mergeIntervals(pats.flatMap((q) => topCases(q, space)));
+        const inner = pats.map((q) => patTest(q, st, leaves, true));
+        if (inner.length === 1) arm.test = inner[0];
+        else if (inner.some((x) => x)) arm.test = anyOf(pats.map((q) => patTest(q, st, leaves, false)));
+      } else {
         // The value has no usable type, but its arms' names still exist: no "unknown name" errors.
-        for (const p of arm.patterns) for (const a of p.args ?? []) if (a.kind === 'PBind') arm.bindings.push({ name: a.name, type: 'error', leaves: [], span: a.span });
-      }
-      if (arm.patterns.length > 1 && arm.bindings.length) {
-        this.err(`a pattern with '|' can't bind names`, arm.bindings[0].span, 'give each alternative its own arm, or use _ for the fields');
-        node.patternError = true;
+        for (const p of alts) for (const n of patternNames(p)) arm.bindings.push({ name: n.name, type: 'error', leaves: [], span: n.span });
       }
       for (const b of arm.bindings) b.sym = this.declareLocal(b.name, b.type, false, false);
-      arm.cases = mergeIntervals(arm.cases);
       if (arm.guard) this.cond(arm.guard, 'match guard');
       if (asExpr) types.push(this.expr(arm.body));
       else if (arm.body.kind === 'Block') this.block(arm.body);
       else this.stmt(arm.body);
       this.scopes.pop();
-      if (!space || node.patternError) continue;
-      if (!subtract(arm.cases, covered).length) {
-        const all = !subtract([space], arm.cases).length;
-        const what = describeValues(arm.cases, st);
-        this.err(`this arm can never run: ${all ? 'every value' : listText(what)} ${all || what.length === 1 ? 'is' : 'are'} already handled above`, arm.span,
-          'remove it, or move it above the arm that handles the same values');
-      } else if (!arm.guard) {
-        covered = mergeIntervals([...covered, ...arm.cases]);
-      }
     }
     if (space && !node.patternError) {
-      const missing = subtract([space], covered);
-      if (missing.length) {
-        const guards = node.arms.some((a) => a.guard) ? ` (arms with an 'if' guard don't count, since the guard may be false)` : '';
-        if (isEnum(st)) {
-          const vs = missing.flatMap(([lo, hi]) => st.variants.slice(lo, hi + 1));
-          const add = vs.slice(0, 3).map((v) => `${variantSketch(v, true)} => ...`).join(', ');
-          this.err(`this match doesn't handle ${listText(vs.map((v) => `${st.name}.${v.name}`))}`, node.span,
-            `add ${add}${vs.length > 3 ? ', ...' : ''}, or _ => ... for everything else${guards}`);
-        } else if (st === 'bool') {
-          const what = describeValues(missing, st);
-          this.err(`this match doesn't handle ${listText(what)}`, node.span, `add ${what.map((w) => `${w} => ...`).join(', ')}${guards}`);
-        } else {
-          const what = describeValues(missing, st);
-          this.err(`this match doesn't handle every int: ${listText(what)} ${what.length === 1 ? 'is' : 'are'} missing`, node.span,
-            `add _ => ... for the rest${guards}`);
-        }
-      }
+      if (!isStruct(st) && node.arms.every((a) => !a.test)) this.checkFlat(node, st);
+      else this.checkNested(node, st);
     }
     if (!asExpr) return 'void';
     if (!node.arms.length || types.includes('error')) return 'error';
@@ -2008,84 +1994,192 @@ class Checker {
     return 'error';
   }
 
-  /** Check one pattern against the matched type `st`, adding to arm.cases and arm.bindings. */
-  pattern(p, st, arm, node) {
+  /** Reachability and exhaustiveness for a match whose arms are just sets of values of one leaf. */
+  checkFlat(node, st) {
+    const space = node.space;
+    let covered = [];
+    for (const arm of node.arms) {
+      if (!subtract(arm.cases, covered).length) {
+        const all = !subtract([space], arm.cases).length;
+        const what = describeValues(arm.cases, st);
+        this.err(`this arm can never run: ${all ? 'every value' : listText(what)} ${all || what.length === 1 ? 'is' : 'are'} already handled above`, arm.span,
+          'remove it, or move it above the arm that handles the same values');
+      } else if (!arm.guard) {
+        covered = mergeIntervals([...covered, ...arm.cases]);
+      }
+    }
+    const missing = subtract([space], covered);
+    if (!missing.length) return;
+    const guards = guardNote(node);
+    if (isEnum(st)) {
+      const vs = missing.flatMap(([lo, hi]) => st.variants.slice(lo, hi + 1));
+      const add = vs.slice(0, 3).map((v) => `${variantSketch(v, true)} => ...`).join(', ');
+      this.err(`this match doesn't handle ${listText(vs.map((v) => `${st.name}.${v.name}`))}`, node.span,
+        `add ${add}${vs.length > 3 ? ', ...' : ''}, or _ => ... for everything else${guards}`);
+    } else if (st === 'bool') {
+      const what = describeValues(missing, st);
+      this.err(`this match doesn't handle ${listText(what)}`, node.span, `add ${what.map((w) => `${w} => ...`).join(', ')}${guards}`);
+    } else {
+      const what = describeValues(missing, st);
+      this.err(`this match doesn't handle every int: ${listText(what)} ${what.length === 1 ? 'is' : 'are'} missing`, node.span,
+        `add _ => ... for the rest${guards}`);
+    }
+  }
+
+  /** Reachability and exhaustiveness for a match whose patterns look inside fields. */
+  checkNested(node, st) {
+    const ex = new Exhaustiveness();
+    try {
+      const rows = [];
+      for (const arm of node.arms) {
+        if (!ex.witnesses(rows, [arm.pat], [st], 1).length) {
+          this.err(`this arm can never run: everything it matches is already handled above`, arm.span,
+            'remove it, or move it above the arms that handle the same values');
+        } else if (!arm.guard) {
+          rows.push([arm.pat]);
+        }
+      }
+      const missing = ex.witnesses(rows, [ANY], [st], 6);
+      if (!missing.length) return;
+      const shown = missing.map((w) => formatPat(w[0], st, true));
+      const add = missing.slice(0, 3).map((w) => `${formatPat(w[0], st, false)} => ...`).join(', ');
+      this.err(`this match doesn't handle ${listText(missing.length === 6 ? [...shown.slice(0, 5), 'more'] : shown)}`, node.span,
+        `add ${add}${missing.length > 3 ? ', ...' : ''}, or _ => ... for everything else${guardNote(node)}`);
+    } catch (e) {
+      if (e !== TOO_COMPLEX) throw e;
+      this.err(`this match has too many cases to check that it handles every value`, node.span, 'split it into several matches, or add _ => ...');
+    }
+  }
+
+  /**
+   * Check pattern `p` against a value of type `t` whose leaves are the
+   * scrutinee leaves `leaves`, binding its names, and return its tree for
+   * the exhaustiveness check: { k: 'any' }, { k: 'ints', cases } (ints and
+   * bools), { k: 'ctor', c, args } (a variant by tag, or a struct as c = 0),
+   * or { k: 'or', alts }.
+   */
+  lowerPattern(p, t, leaves, cx) {
+    const { node } = cx;
     const fail = (msg, hint) => {
       this.err(msg, p.span, hint);
       node.patternError = true;
+      return ANY;
     };
-    if (p.kind === 'PWild') {
-      arm.cases.push(node.space);
-      return;
-    }
-    if (isEnum(st)) {
-      const names = st.variants.map((x) => x.name);
-      if (p.kind !== 'PName' || p.path.length > 2) {
-        return fail(`this match is on ${st.name}, so its patterns are its variants`, `${st.name}'s variants are: ${names.join(', ')}; _ matches anything`);
+    const subject = cx.top ? `this match is on ${isEnum(t) ? t.name : article(t)}` : `this field is ${article(isEnum(t) ? t.name : t)}`;
+    switch (p.kind) {
+      case 'PWild':
+        return ANY;
+      case 'POr':
+        return { k: 'or', alts: p.alts.map((a) => this.lowerPattern(a, t, leaves, { ...cx, inAlt: true })) };
+      case 'PAt':
+        this.bindPattern(p.name, p.span, t, leaves, cx);
+        return this.lowerPattern(p.pat, t, leaves, cx);
+      case 'PBool':
+        if (t === 'error') return ANY;
+        if (t === 'int') return fail(`${subject}, and true and false are bools`, 'its patterns are numbers like 1, ranges like 1..=5, or _');
+        if (t !== 'bool') return fail(`${subject}, not a bool`, patternsOf(t));
+        return { k: 'ints', cases: [[+p.value, +p.value]] };
+      case 'PInt':
+      case 'PRange': {
+        if (t === 'error') return ANY;
+        if (t !== 'int') return fail(isEnum(t) ? `${subject}, so its patterns are its variants` : `${subject}, not an int`, patternsOf(t));
+        if (p.kind === 'PInt') return { k: 'ints', cases: [[p.value, p.value]] };
+        const lo = p.lo ? this.rangeBound(p.lo, node) : INT_MIN;
+        const hi = p.hi ? this.rangeBound(p.hi, node) : INT_MAX;
+        if (lo === null || hi === null) return ANY;
+        const top = p.hi && !p.inclusive ? hi - 1 : hi;
+        if (top < lo) return fail(`this range is empty`, p.inclusive ? 'a range goes from low to high' : "'..' leaves out its end; '..=' includes it");
+        return { k: 'ints', cases: [[lo, top]] };
       }
-      if (p.path.length === 2 && p.path[0] !== st.name) return fail(`this match is on ${st.name}, not ${p.path[0]}`);
-      const name = p.path[p.path.length - 1];
-      const v = st.variants.find((x) => x.name === name);
+    }
+    // PName: a variant, a struct, a constant, or a name to bind
+    const name = p.path[p.path.length - 1];
+    const plain = p.path.length === 1 && p.args === null;
+    if (isEnum(t)) {
+      const names = t.variants.map((x) => x.name);
+      if (p.path.length > 2) return fail(`${subject}, so its patterns are its variants`, `${t.name}'s variants are: ${names.join(', ')}; _ matches anything`);
+      if (p.path.length === 2 && p.path[0] !== t.name) return fail(`${subject}, not ${p.path[0]}`);
+      const v = t.variants.find((x) => x.name === name);
       if (!v) {
-        const s = suggest(name, names);
-        return fail(`${st.name} has no variant '${name}'`, s ? `did you mean '${s}'?` : `its variants are: ${names.join(', ')}; _ matches anything`);
-      }
-      arm.cases.push([v.tag, v.tag]);
-      if (p.args === null) return; // Circle: any fields
-      const n = v.fields.length;
-      if (!n) return fail(`${st.name}.${v.name} has no fields`, `write just ${v.name}`);
-      if (p.args.length > n || (!p.rest && p.args.length < n)) {
-        const shown = v.fields.map((f) => (f.unnamed ? f.type : f.name)).join(', ');
-        return fail(`${v.name} has ${n} field${n === 1 ? '' : 's'} (${shown}), but the pattern has ${p.args.length}`,
-          p.args.length < n ? `use .. to skip the rest: ${v.name}(${[...p.args.map((a) => a.name ?? '_'), '..'].join(', ')})` : undefined);
-      }
-      p.args.forEach((a, i) => {
-        if (a.kind !== 'PBind') return;
-        if (arm.bindings.some((b) => b.name === a.name)) {
-          this.err(`'${a.name}' is bound twice in this pattern`, a.span);
-          node.patternError = true;
-          return;
+        // lower-case names bind the whole value; capitalized ones are meant as variants
+        if (plain && !/^[A-Z]/.test(name)) {
+          this.bindPattern(name, p.span, t, leaves, cx);
+          return ANY;
         }
-        arm.bindings.push({ name: a.name, type: v.fields[i].type, leaves: v.fieldLeaves[i], span: a.span });
-      });
-      return;
+        const sug = suggest(name, names);
+        return fail(`${t.name} has no variant '${name}'`, sug ? `did you mean '${sug}'?` : `its variants are: ${names.join(', ')}; _ matches anything`);
+      }
+      const types = v.fields.map((f) => f.type);
+      if (p.args === null) return { k: 'ctor', c: v.tag, args: types.map(() => ANY) };
+      if (!types.length) return fail(`${t.name}.${v.name} has no fields`, `write just ${v.name}`);
+      const args = this.fieldPatterns(p, v.name, v.fields, (i) => v.fieldLeaves[i].map((j) => leaves[j]), cx);
+      return args ? { k: 'ctor', c: v.tag, args } : ANY;
     }
-    if (p.kind === 'PName') {
-      const what = st === 'int' ? 'numbers like 1, ranges like 1..=5, or _' : 'true, false or _';
-      if (p.path.length > 1 || p.args) return fail(`this match is on ${article(st)}, not an enum`, `its patterns are ${what}`);
-      const sym = this.lookup(p.path[0]);
+    if (isStruct(t)) {
+      if (p.args !== null && p.path.length === 1 && name === t.name) {
+        const args = this.fieldPatterns(p, t.name, t.fields, (i) => leafRange(t.fieldLeaf[i], leafCount(t.fields[i].type)).map((j) => leaves[j]), cx);
+        return args ? { k: 'ctor', c: 0, args } : ANY;
+      }
+      if (plain) {
+        if (name !== t.name) this.bindPattern(name, p.span, t, leaves, cx);
+        return ANY;
+      }
+      return fail(`${subject}, so its pattern is ${t.name}(...) with a pattern for each field`, `like ${t.name}(${t.fields.map((f) => f.name).join(', ')})`);
+    }
+    if (t === 'int' || t === 'bool') {
+      if (!plain) return fail(`${subject}, not an enum`, patternsOf(t));
+      const sym = this.lookup(name);
       if (sym && sym.kind === 'const') {
         this.resolveConst(sym);
         if (sym.type === 'error') {
           node.patternError = true;
-          return;
+          return ANY;
         }
-        if (sym.type !== st) return fail(`'${sym.name}' is ${article(sym.type)}, but this match is on ${article(st)}`);
+        if (sym.type !== t) return fail(`'${sym.name}' is ${article(sym.type)}, but ${subject}`);
         const v = +sym.value;
-        arm.cases.push([v, v]);
-        return;
+        return { k: 'ints', cases: [[v, v]] };
       }
-      // Any other name binds the whole value.
-      arm.cases.push(node.space);
-      arm.bindings.push({ name: p.path[0], type: st, leaves: [0], span: p.span });
+      this.bindPattern(name, p.span, t, leaves, cx);
+      return ANY;
+    }
+    if (plain) {
+      this.bindPattern(name, p.span, t, leaves, cx);
+      return ANY;
+    }
+    if (t === 'error') return ANY;
+    return fail(`${subject}, which can't be matched`, `bind it with a name, or skip it with _, and test it in a guard: ${name}(.., x) if x > 1.0 => ...`);
+  }
+
+  /** The patterns for a variant's or a struct's fields, or null after an error. */
+  fieldPatterns(p, what, fields, leavesOf, cx) {
+    const n = fields.length;
+    if (p.args.length > n || (!p.rest && p.args.length < n)) {
+      const shown = fields.map((f) => (f.unnamed ? f.type : f.name)).join(', ');
+      const sketch = (a) => (a.kind === 'PName' && a.path.length === 1 && a.args === null ? a.path[0] : '_');
+      this.err(`${what} has ${n} field${n === 1 ? '' : 's'} (${shown}), but the pattern has ${p.args.length}`, p.span,
+        p.args.length < n ? `use .. to skip the rest: ${what}(${[...p.args.map(sketch), '..'].join(', ')})` : undefined);
+      cx.node.patternError = true;
+      return null;
+    }
+    return fields.map((f, i) => (i < p.args.length ? this.lowerPattern(p.args[i], f.type, leavesOf(i), { ...cx, top: false }) : ANY));
+  }
+
+  bindPattern(name, span, type, leaves, cx) {
+    const { arm, node } = cx;
+    if (cx.inAlt) {
+      // still declared (once), so the arm's body doesn't also hear about an unknown name
+      if (!node.altBindError) this.err(`a pattern with '|' can't bind names`, span, 'give each alternative its own arm, or use _ for the fields');
+      node.altBindError = true;
+      node.patternError = true;
+      if (!arm.bindings.some((b) => b.name === name)) arm.bindings.push({ name, type, leaves, span });
       return;
     }
-    if (st === 'bool') {
-      if (p.kind !== 'PBool') return fail('this match is on a bool', 'its patterns are true, false or _');
-      arm.cases.push([+p.value, +p.value]);
+    if (arm.bindings.some((b) => b.name === name)) {
+      this.err(`'${name}' is bound twice in this pattern`, span);
+      node.patternError = true;
       return;
     }
-    if (p.kind === 'PBool') return fail('this match is on an int, and true and false are bools', 'its patterns are numbers like 1, ranges like 1..=5, or _');
-    if (p.kind === 'PInt') {
-      arm.cases.push([p.value, p.value]);
-      return;
-    }
-    const lo = this.rangeBound(p.lo, node);
-    const hi = this.rangeBound(p.hi, node);
-    if (lo === null || hi === null) return;
-    const top = p.inclusive ? hi : hi - 1;
-    if (top < lo) return fail(`this range is empty`, p.inclusive ? 'a range goes from low to high' : "'..' leaves out its end; '..=' includes it");
-    arm.cases.push([lo, top]);
+    arm.bindings.push({ name, type, leaves, span });
   }
 
   rangeBound(b, node) {
@@ -2118,6 +2212,218 @@ export function enumValue(E, v, vals) {
 }
 
 /** How a variant is written: Circle(center, radius), or Circle(..) as a pattern. */
+// ------------------------------------------------------------------ patterns
+
+const ANY = { k: 'any' };
+
+/** Top-level alternatives, with parenthesized ones taken apart. */
+function flattenOr(p) {
+  return p.kind === 'POr' ? p.alts.flatMap(flattenOr) : [p];
+}
+
+/** Names a pattern would bind, for a match on a value with an error. */
+function patternNames(p) {
+  if (p.kind === 'PAt') return [{ name: p.name, span: p.span }, ...patternNames(p.pat)];
+  if (p.kind === 'POr') return p.alts.flatMap(patternNames);
+  if (p.kind !== 'PName') return [];
+  if (p.args) return p.args.flatMap(patternNames);
+  return p.path.length === 1 ? [{ name: p.path[0], span: p.span }] : [];
+}
+
+const leafRange = (from, n) => [...Array(n).keys()].map((i) => from + i);
+
+function patternsOf(t) {
+  if (t === 'int') return 'its patterns are numbers like 1, ranges like 1..=5, or _';
+  if (t === 'bool') return 'its patterns are true, false or _';
+  if (isEnum(t)) return `${t.name}'s variants are: ${t.variants.map((v) => v.name).join(', ')}; _ matches anything`;
+  if (isStruct(t)) return `its pattern is ${t.name}(...) with a pattern for each field`;
+  return `bind it with a name and test it in a guard, or skip it with _`;
+}
+
+function guardNote(node) {
+  return node.arms.some((a) => a.guard) ? ` (arms with an 'if' guard don't count, since the guard may be false)` : '';
+}
+
+/** The values of the scrutinee's first leaf a top-level pattern tree takes. */
+function topCases(q, space) {
+  if (q.k === 'or') return q.alts.flatMap((a) => topCases(a, space));
+  if (q.k === 'ints') return q.cases;
+  if (q.k === 'ctor') return [[q.c, q.c]];
+  return [space];
+}
+
+const allOf = (parts) => {
+  const ps = parts.filter(Boolean).flatMap((x) => (x.and ? x.and : [x]));
+  return ps.length === 0 ? null : ps.length === 1 ? ps[0] : { and: ps };
+};
+const anyOf = (parts) => (parts.some((x) => !x) ? null : parts.length === 1 ? parts[0] : { or: parts.flatMap((x) => (x.or ? x.or : [x])) });
+
+/**
+ * What a pattern tree asks of the scrutinee's leaves, for codegen: { leaf,
+ * cases } (that leaf's int lies in one of the intervals), { and: [...] },
+ * { or: [...] }, or null for no test. With `inner`, leaves out the test of
+ * the top value itself, which the arm's `cases` already make.
+ */
+function patTest(q, t, leaves, inner = false) {
+  if (q.k === 'any') return null;
+  if (q.k === 'or') {
+    // each alternative checks its own top value, unless none needs more than that
+    if (inner && q.alts.every((a) => !patTest(a, t, leaves, true))) return null;
+    return anyOf(q.alts.map((a) => patTest(a, t, leaves)));
+  }
+  if (q.k === 'ints') {
+    const full = t === 'bool' ? [0, 1] : [INT_MIN, INT_MAX];
+    if (inner || (q.cases.length === 1 && q.cases[0][0] === full[0] && q.cases[0][1] === full[1])) return null;
+    return { leaf: leaves[0], cases: q.cases };
+  }
+  if (isStruct(t)) {
+    return allOf(q.args.map((a, i) => patTest(a, t.fields[i].type, leafRange(t.fieldLeaf[i], leafCount(t.fields[i].type)).map((j) => leaves[j]))));
+  }
+  const v = t.variants[q.c];
+  const own = inner || t.variants.length === 1 ? null : { leaf: leaves[0], cases: [[q.c, q.c]] };
+  return allOf([own, ...q.args.map((a, i) => patTest(a, v.fields[i].type, v.fieldLeaves[i].map((j) => leaves[j])))]);
+}
+
+/** A pattern tree as Kiln source: Move(Left, _), (..=-1 | 10..), Shape.Empty (with `prefix`). */
+function formatPat(q, t, prefix = false, nested = false) {
+  if (q.k === 'any') return '_';
+  if (q.k === 'ints') {
+    if (t === 'bool') return q.cases.length === 1 && q.cases[0][0] === q.cases[0][1] ? `${q.cases[0][0] === 1}` : '_';
+    const parts = q.cases.map(([lo, hi]) => {
+      if (lo === hi) return `${lo}`;
+      if (lo === INT_MIN && hi === INT_MAX) return '_';
+      if (lo === INT_MIN) return `..=${hi}`;
+      if (hi === INT_MAX) return `${lo}..`;
+      return `${lo}..=${hi}`;
+    });
+    return parts.length > 1 && nested ? `(${parts.join(' | ')})` : parts.join(' | ');
+  }
+  if (isStruct(t)) return `${t.name}(${q.args.map((a, i) => formatPat(a, t.fields[i].type, false, true)).join(', ')})`;
+  const v = t.variants[q.c];
+  const name = prefix ? `${t.name}.${v.name}` : v.name;
+  if (!v.fields.length) return name;
+  if (q.args.every((a) => a.k === 'any')) return `${name}(..)`;
+  return `${name}(${q.args.map((a, i) => formatPat(a, v.fields[i].type, false, true)).join(', ')})`;
+}
+
+const TOO_COMPLEX = new Error('match too complex');
+const MAX_STEPS = 200000;
+
+/**
+ * The usefulness algorithm (Maranget, "Warnings for pattern matching"):
+ * `witnesses(rows, q, types)` lists up to `limit` values, as pattern trees,
+ * that the patterns q match and none of the rows do. No witness for q means
+ * its arm can never run; witnesses for [_] are the values a match misses.
+ * Ints and bools are split into intervals no pattern in the column cuts.
+ */
+class Exhaustiveness {
+  constructor() {
+    this.steps = 0;
+  }
+
+  witnesses(rows, q, types, limit) {
+    if (++this.steps > MAX_STEPS) throw TOO_COMPLEX;
+    if (!types.length) return rows.length ? [] : [[]];
+    const [h, ...qr] = q;
+    if (h.k === 'or') {
+      const out = [];
+      for (const a of h.alts) {
+        if (out.length >= limit) break;
+        out.push(...this.witnesses(rows, [a, ...qr], types, limit - out.length));
+      }
+      return out;
+    }
+    rows = expandRows(rows);
+    const [t, ...tr] = types;
+    const heads = rows.map((r) => r[0]).filter((p) => p.k !== 'any');
+    const defaults = () => rows.filter((r) => r[0].k === 'any').map((r) => r.slice(1));
+    const ints = t === 'int' ? [INT_MIN, INT_MAX] : t === 'bool' ? [0, 1] : null;
+    if (h.k === 'ctor') return this.ctor(rows, h.c, h.args, qr, t, tr, limit);
+    if (h.k === 'ints') return this.segments(rows, split(h.cases, heads), qr, tr, limit);
+    // q starts with _: when the column names no values, the rest decides;
+    // otherwise go through every value, so that all the missing ones show up,
+    // not just those no pattern names
+    if (!heads.length) return this.witnesses(defaults(), qr, tr, limit).map((w) => [ANY, ...w]);
+    if (ints) return this.segments(rows, split([ints], heads), qr, tr, limit);
+    const n = isEnum(t) ? t.variants.length : isStruct(t) ? 1 : 0;
+    if (!n) return this.witnesses(defaults(), qr, tr, limit).map((w) => [ANY, ...w]);
+    const out = [];
+    for (let c = 0; c < n && out.length < limit; c++) out.push(...this.ctor(rows, c, argTypes(t, c).map(() => ANY), qr, t, tr, limit - out.length));
+    return out;
+  }
+
+  /** Witnesses that start with constructor c (a variant's tag, or 0 for a struct). */
+  ctor(rows, c, args, qr, t, tr, limit) {
+    const ats = argTypes(t, c);
+    const k = ats.length;
+    const spec = [];
+    for (const r of rows) {
+      if (r[0].k === 'any') spec.push([...ats.map(() => ANY), ...r.slice(1)]);
+      else if (r[0].c === c) spec.push([...r[0].args, ...r.slice(1)]);
+    }
+    return this.witnesses(spec, [...args, ...qr], [...ats, ...tr], limit).map((w) => [{ k: 'ctor', c, args: w.slice(0, k) }, ...w.slice(k)]);
+  }
+
+  /** Witnesses for each interval of ints, merging intervals whose rest is the same. */
+  segments(rows, segs, qr, tr, limit) {
+    const byRest = new Map();
+    let count = 0;
+    for (const seg of segs) {
+      if (count >= limit) break;
+      const spec = rows.filter((r) => r[0].k === 'any' || r[0].cases.some(([lo, hi]) => lo <= seg[0] && seg[1] <= hi)).map((r) => r.slice(1));
+      for (const w of this.witnesses(spec, qr, tr, limit - count)) {
+        const key = JSON.stringify(w);
+        if (!byRest.has(key)) {
+          byRest.set(key, { cases: [], rest: w });
+          count++;
+        }
+        byRest.get(key).cases.push(seg);
+      }
+    }
+    return [...byRest.values()].map(({ cases, rest }) => [{ k: 'ints', cases: mergeIntervals(cases) }, ...rest]);
+  }
+}
+
+function argTypes(t, c) {
+  if (isStruct(t)) return t.fields.map((f) => f.type);
+  return t.variants[c].fields.map((f) => f.type);
+}
+
+/** Rows with an or-pattern first become one row per alternative. */
+function expandRows(rows) {
+  if (!rows.some((r) => r[0].k === 'or')) return rows;
+  const out = [];
+  for (const r of rows) {
+    if (r[0].k === 'or') out.push(...expandRows(r[0].alts.map((a) => [a, ...r.slice(1)])));
+    else out.push(r);
+  }
+  return out;
+}
+
+/** Cut the intervals `base` wherever an interval of the patterns `heads` starts or ends. */
+function split(base, heads) {
+  const cuts = new Set();
+  for (const p of heads) {
+    for (const [lo, hi] of p.cases) {
+      cuts.add(lo);
+      if (hi < INT_MAX) cuts.add(hi + 1);
+    }
+  }
+  const sorted = [...cuts].sort((a, b) => a - b);
+  const out = [];
+  for (const [lo, hi] of base) {
+    let start = lo;
+    for (const c of sorted) {
+      if (c > start && c <= hi) {
+        out.push([start, c - 1]);
+        start = c;
+      }
+    }
+    out.push([start, hi]);
+  }
+  return out;
+}
+
 function variantSketch(v, asPattern, enumName) {
   const name = enumName ? `${enumName}.${v.name}` : v.name;
   if (!v.fields.length) return name;

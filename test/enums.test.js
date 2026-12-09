@@ -171,8 +171,10 @@ test('var self methods make state machines; operators work on enums too', async 
       fn rank(self) -> int { return match self { Red(_) => 0, Yellow => 1, Green(_) => 2 }; }
     }
     fn main() {}`;
-  // Red(0) isn't a pattern (fields bind names), so this is a parse error...
-  has(errors(src), /expected a name, '_' or '\.\.' for a field/);
+  // Red(0) => {} comes first, so a light that gets to Red(0) stays red...
+  const held = src.replace('fn main() {}', 'fn main() { var l = Light.Red(1); for i in 0..3 { l.step(); print(l); } }');
+  assert.deepEqual(await run(held), ['Light.Red(0)', 'Light.Red(0)', 'Light.Red(0)']);
+  // ...and without it, Red(_) turns it green
   const fixed = src.replace("Red(0) => {}\n", '').replace('fn main() {}', `fn main() {
       var l = Light.Red(1);
       for i in 0..7 { l.step(); print(l, Light.Yellow < l); }
@@ -315,7 +317,7 @@ test('match errors explain what is missing or unreachable', () => {
   has(e('match Shape.Empty { Circle(c, r) | Empty => print(1); _ => print(2); }'), /a pattern with '\|' can't bind names/);
   has(e('match Shape.Empty { Rect(a, a) => print(1); _ => print(2); }'), /'a' is bound twice/);
   has(e('match 1.5 { _ => print(1); }'), /can't match on a float \[hint: .*if \/ else if/);
-  has(e('match Vec2(1.0, 2.0) { _ => print(1); }'), /can't match on a Vec2/);
+  has(e('match "hi" { _ => print(1); }'), /can't match on a str/);
   has(e('match Dir.Up { 0 => print(1); _ => print(2); }'), /this match is on Dir, so its patterns are its variants/);
   has(e('match 3 { true => print(1); _ => print(2); }'), /this match is on an int, and true and false are bools/);
   has(e('match 3 { 5..5 => print(1); _ => print(2); }'), /this range is empty/);
@@ -357,7 +359,7 @@ test('enum fields can be unnamed, and a variant pattern without parentheses igno
     enum Token { Num(int), Op(int, bool), End }
     fn show(t: Token) -> str { return match t { Num => "number", Op(_, true) => "?", Op => "operator", End => "end" }; }
     fn main() {}`;
-  has(errors(src), /expected a name, '_' or '\.\.' for a field/);
+  assert.deepEqual(await run(src.replace('fn main() {}', 'fn main() { print(show(Token.Op(1, true)), show(Token.Op(1, false))); }')), ['? operator']);
   const ok = src.replace('Op(_, true) => "?", ', '').replace('fn main() {}', 'fn main() { print(show(Token.Num(4)), show(Token.Op(43, false)), show(Token.End), Token.Op(1, true)); }');
   assert.deepEqual(await run(ok), ['number operator end Token.Op(1, true)']);
 });
