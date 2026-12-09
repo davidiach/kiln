@@ -92,6 +92,10 @@ const ALTERNATIVES = {
       '  if pos.x > 310.0 { vel.x = -abs(vel.x); }\n  if pos.x < 10.0 { vel.x = abs(vel.x); }\n  clear(0x101820);',
     ),
   ],
+  slices: [
+    LESSONS.find((l) => l.id === 'slices').code.replace('  chart(scores, 20, 0x4da6ff);\n', '  chart(scores, 20, 0x4da6ff);\n  chart(scores[4..=7], 180, 0xffa500);\n'),
+    LESSONS.find((l) => l.id === 'slices').code.replace('  chart(scores, 20, 0x4da6ff);\n', '  chart(scores[..4], 20, 0x4da6ff);\n  chart(scores[len(scores) - 4..len(scores)], 180, 0xff8800);\n'),
+  ],
   enums: [
     LESSONS.find((l) => l.id === 'enums').code.replace(
       '    Red => 0xff3030,\n    _ => 0x505050,',

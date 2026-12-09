@@ -53,8 +53,8 @@ offline, from `file://`. There's nothing to install: the project has zero depend
 
 ### The guided tour
 
-New to Kiln? Press **Tour** in the playground (or open `#tour`). Twelve short lessons cover printing, types,
-drawing, loops, animation, input, functions, arrays, structs, enums, sound, and finally the WebAssembly your code turns into.
+New to Kiln? Press **Tour** in the playground (or open `#tour`). Thirteen short lessons cover printing, types,
+drawing, loops, animation, input, functions, arrays, slices, structs, enums, sound, and finally the WebAssembly your code turns into.
 Each lesson explains one idea, gives you a starter program and sets one small task.
 
 ![A lesson in the guided tour, checked off after drawing a house](docs/img/tour.jpg)
@@ -747,7 +747,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 231 tests: language semantics, structs, enums and match, slices, methods, operators, inlining, SIMD, locals, source maps, sound, live edits and the State tab, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 233 tests: language semantics, structs, enums and match, slices, methods, operators, inlining, SIMD, locals, source maps, sound, live edits and the State tab, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```

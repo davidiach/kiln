@@ -280,6 +280,47 @@ fn frame(t: float) {
     check: (c) => c.screen.count(isWhite) > 400,
   },
   {
+    id: 'slices',
+    title: 'Slices',
+    body: `<p>A function can work on an array, or on part of one: a <b>slice</b>. A slice's type has no size, like <code>[int]</code>. Pass a whole <code>var</code> array, or a range of it: <code>scores[2..5]</code> holds elements 2, 3 and 4, and <code>scores[4..]</code> goes on to the end.</p>
+<p><code>len(xs)</code> is a slice's length, and <code>for v in xs { ... }</code> visits its elements. A slice doesn't copy anything: writing <code>xs[i] = 0</code> changes the array it points into.</p>`,
+    task: `Draw the last four scores a second time, in orange (<code>0xff9900</code>), starting at x = 180. One more call to <code>chart</code> does it.`,
+    code: `var scores = [3, 7, 2, 9, 5, 8, 1, 6];
+
+// Draws a bar for each element of xs, starting at x.
+fn chart(xs: [int], x: int, color: int) {
+  var i = 0;
+  for v in xs {
+    rect(x + i * 14, 200 - v * 18, 12, v * 18, color);
+    i += 1;
+  }
+}
+
+fn frame(t: float) {
+  clear(0x101820);
+  chart(scores, 20, 0x4da6ff);
+}
+`,
+    solution: `var scores = [3, 7, 2, 9, 5, 8, 1, 6];
+
+// Draws a bar for each element of xs, starting at x.
+fn chart(xs: [int], x: int, color: int) {
+  var i = 0;
+  for v in xs {
+    rect(x + i * 14, 200 - v * 18, 12, v * 18, color);
+    i += 1;
+  }
+}
+
+fn frame(t: float) {
+  clear(0x101820);
+  chart(scores, 20, 0x4da6ff);
+  chart(scores[4..], 180, 0xff9900);
+}
+`,
+    check: (c) => c.screen.count(isOrange, 170, 0, 320, 240, 2) > 200,
+  },
+  {
     id: 'structs',
     title: 'Structs',
     body: `<p>A <code>struct</code> bundles values into a new type of your own. <code>Vec2(160.0, 40.0)</code> makes one, <code>pos.x</code> reads a field, and when every field is a float, <code>+</code>, <code>-</code> and <code>*</code> work on all of them at once.</p>
