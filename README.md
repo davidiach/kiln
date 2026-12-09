@@ -177,7 +177,7 @@ The same report is on the command line: `kiln profile examples/sand.kiln` runs 6
 ### Record a GIF
 
 Press **GIF** under the screen to start recording, and press it again to stop. The playground saves `sand.gif` (named
-after the program) and shows it in the console with a link, in case the browser blocked the download. It records what
+after the program) and shows it in the console, with a button to save it again. It records what
 the screen shows, live edits and restarts included, at 30 frames a second and twice the size, with square pixels, for
 up to 30 seconds. `kiln gif examples/sand.kiln -t 4 --from 1` does the same headlessly, from 1 to 5 seconds in;
 `--scale` and `--fps` change the size and frame rate.

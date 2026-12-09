@@ -399,18 +399,38 @@ function showRecordIdle() {
   b.title = `Record the screen as an animated GIF (up to ${MAX_SECONDS} s)`;
 }
 
-/** Download the GIF, and show it in the console with a link, in case the download was blocked. */
+// Inside the Claude artifact viewer a page can't download files itself; it
+// offers them through the viewer's downloads capability, which asks first.
+let viewerDownloads = null;
+window.claude?.use?.('downloads')?.then(
+  (d) => (viewerDownloads = d),
+  () => {},
+);
+
+/** Save the GIF, and show it in the console with a button to save it again. */
 function saveRecording({ gif, seconds, frames, limit }) {
   showRecordIdle();
   const name = ($('#filename').textContent || 'program.kiln').replace(/\.kiln$/, '') + '.gif';
-  const url = URL.createObjectURL(new Blob([gif], { type: 'image/gif' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  link.textContent = 'save';
+  const blob = new Blob([gif], { type: 'image/gif' });
+  const url = URL.createObjectURL(blob);
+  const save = () => {
+    if (viewerDownloads) {
+      viewerDownloads.save({ filename: name, data: blob }).catch((e) => {
+        if (e?.code !== 'declined') printLines([`couldn't save ${name} here (${e?.message ?? e}); right-click the picture to save it`]);
+      });
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+  };
   const stopped = limit === 'time' ? ` (stopped at ${MAX_SECONDS} s)` : limit === 'size' ? ' (stopped at the size limit)' : '';
   const div = line(`Recorded ${name}: ${seconds.toFixed(1)} s, ${frames} frame${frames === 1 ? '' : 's'}, ${formatBytes(gif.length)}${stopped} · `, 'sys rec');
-  div.append(link);
+  const button = document.createElement('button');
+  button.textContent = 'save';
+  button.addEventListener('click', save);
+  div.append(button);
   const img = new Image();
   img.src = url;
   img.alt = `Recording of ${name}`;
@@ -419,7 +439,7 @@ function saveRecording({ gif, seconds, frames, limit }) {
   $('#tab-console').append(div);
   selectTab('console');
   $('#tab-console').scrollTop = $('#tab-console').scrollHeight;
-  link.cloneNode(true).click();
+  save();
 }
 showRecordIdle();
 

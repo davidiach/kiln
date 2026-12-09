@@ -383,7 +383,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .console .sys { color: var(--muted); }
 .console .bad { color: var(--err); }
 .console .bad button { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
-.console .rec a { color: var(--cobalt); }
+.console .rec button { font: inherit; color: var(--cobalt); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
 .console .rec-preview { display: block; width: 320px; max-width: 100%; margin: 6px 0 4px; border-radius: 4px; image-rendering: pixelated; }
 .console:empty::before { content: 'Output from print() appears here.'; color: var(--muted); font-family: var(--sans); }
 
