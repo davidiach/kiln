@@ -7,6 +7,7 @@
 
 import { highlightKiln, escapeHtml } from './highlight.js';
 import { completions, signatureAt } from './complete.js';
+import { format, mapOffset } from '../src/format.js';
 
 export function createEditor(root, { onChange, onRun, onRename }) {
   root.classList.add('editor');
@@ -231,6 +232,39 @@ export function createEditor(root, { onChange, onRun, onRename }) {
     ta.focus();
     ta.setSelectionRange(from, to);
     insert(text);
+    return true;
+  }
+
+  /**
+   * Lay the code out the standard way, as one edit that undo takes back, with
+   * the caret kept by the token it was at. Only the part that changed is
+   * replaced, so the view doesn't jump. Says why if it can't.
+   */
+  function formatCode() {
+    const src = ta.value;
+    const r = format(src);
+    const p = ta.selectionStart;
+    if (!r.ok) {
+      const e = r.errors[0];
+      note({ start: e.span.start, end: e.span.end }, `can't format until this parses: ${e.message}`, 2500);
+      return false;
+    }
+    if (!r.changed) {
+      note({ start: p, end: p }, 'already formatted', 1200);
+      return false;
+    }
+    const caret = mapOffset(r, src, p);
+    let a = 0;
+    while (a < src.length && src[a] === r.text[a]) a++;
+    let b = 0;
+    while (b < src.length - a && b < r.text.length - a && src[src.length - 1 - b] === r.text[r.text.length - 1 - b]) b++;
+    const top = ta.scrollTop;
+    ta.focus();
+    ta.setSelectionRange(a, src.length - b);
+    insert(r.text.slice(a, r.text.length - b));
+    ta.setSelectionRange(caret, caret);
+    ta.scrollTop = top;
+    sync();
     return true;
   }
 
@@ -558,6 +592,11 @@ export function createEditor(root, { onChange, onRun, onRename }) {
       }
       return;
     }
+    if (e.code === 'KeyF' && e.shiftKey && e.altKey && !mod) {
+      e.preventDefault();
+      formatCode();
+      return;
+    }
     if (e.key === 'F12' && !mod && !e.shiftKey && !e.altKey) {
       if (goToDef(nameAtCaret())) e.preventDefault();
       return;
@@ -654,6 +693,10 @@ export function createEditor(root, { onChange, onRun, onRename }) {
     /** Make the edits of an error's fix, if the code is still what was compiled. */
     applyFix(fix) {
       return applyFix(fix);
+    },
+    /** Lay the code out the standard way (Shift+Alt+F). */
+    format() {
+      return formatCode();
     },
     goTo(line, col = 1) {
       const lines = ta.value.split('\n');

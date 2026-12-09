@@ -599,7 +599,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   .top { gap: 10px; }
   .actions { width: 100%; }
   .actions select { flex: 1; max-width: none; }
-  #share, #export { display: none; }
+  #share, #export, #format { display: none; }
   :root { --code-size: 13px; }
   .gutter { width: 38px; }
 }

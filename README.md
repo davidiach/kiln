@@ -86,6 +86,7 @@ node bin/kiln.js gif examples/sort.kiln -t 6 -o sort.gif           # headless an
 node bin/kiln.js html examples/dodge.kiln -o dodge.html            # a standalone page that plays it
 node bin/kiln.js profile examples/sand.kiln      # the hottest lines over 60 frames
 node bin/kiln.js check mine.kiln --fix           # make the changes the errors suggest
+node bin/kiln.js fmt *.kiln                      # lay them out the standard way (--check only lists them)
 ```
 
 ### Live edits keep their state
@@ -279,6 +280,29 @@ the call uses where the program already uses it (`find<Cell>(r: Ring<Cell>, x: C
 Resting the mouse on a squiggle shows the error and its help. Where there's one likely fix (a misspelled name, a `let`
 that's assigned to, a missing `;`, the arms a match statement is missing; see [Friendly errors](#friendly-errors)),
 **Ctrl+.** makes it, as one undo step, and the Problems panel has a button for it.
+
+**Shift+Alt+F**, or the **Format** button, lays the code out the standard way:
+
+```rust
+// before
+fn  wrap(c:Cell)->Cell{
+return Cell((c.x+COLS)%COLS,
+(c.y+ROWS)%ROWS);
+}
+
+// after
+fn wrap(c: Cell) -> Cell {
+  return Cell((c.x + COLS) % COLS,
+              (c.y + ROWS) % ROWS);
+}
+```
+
+Each level of brackets indents two spaces, and so does a line that carries on the statement above. Lines inside a `(`
+or `[` with something after it on its line line up with that something. Operators get a space on each side, and commas
+and colons a space after. Your comments stay, and so do your line breaks. Comments after code that were lined up stay
+lined up, and runs of blank lines become one. It's one undo step, and the caret stays at the token it was on. Code
+that doesn't parse is left alone, and the tip says what's in the way. `kiln fmt` does the same to files, and `kiln fmt
+--check` lists the ones that aren't formatted yet, for a CI step. All the examples are formatted.
 
 ## A taste
 
@@ -1217,6 +1241,12 @@ A few details I enjoyed:
   one that doesn't match is dropped rather than risk a wrong edit. Missing match arms are laid out there too, since
   that needs the source: one per line at the arms' indent when the `}` is on its own line, with a comma added after a
   last arm that needs one.
+- **The formatter works on tokens.** [`src/format.js`](src/format.js) runs the lexer and the parser. The parser only
+  refuses a program that doesn't parse and marks which `<` and `>` are type brackets (`Box<Box<int>>`, not `a >> 1`).
+  Then the formatter lays the tokens out again, with the comments and line breaks it finds between them. The space
+  between two tokens depends on just those two: `-` after a value is subtraction, and `(` after a name is a call.
+  Indentation comes from a stack of open brackets. Since nothing goes through the syntax tree, nothing can be lost on
+  the way.
 - **Renaming checks itself.** [`src/rename.js`](src/rename.js) replaces the tips that lead to the name's declaration,
   compiles the result, and checks that every tip is still there and leads where it did, shifted by the rename. A
   generic nothing uses isn't checked, so it has no tips; if the old name appears in one, the rename is refused rather
@@ -1266,7 +1296,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 388 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 398 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -1283,7 +1313,8 @@ inliner only handles single-expression bodies, and SIMD has no 64-bit integer la
 Floats can't be matched (`Circle(_, 0.0)`); bind them and use a guard instead. A generic function's body is only
 checked once something uses it. Tuples have no methods or operator methods of their own (write a struct for that), and
 `+=` can't assign to a tuple of places. Locals are reused at statement granularity, not per instruction, and source
-maps are per statement too, not per expression. Live edits match state by name, so renaming a global resets it.
+maps are per statement too, not per expression. Live edits match state by name, so renaming a global resets it. The
+formatter keeps your line breaks: it doesn't wrap long lines or join short ones.
 
 ## License
 

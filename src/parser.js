@@ -54,6 +54,15 @@ class Parser {
     this.p = 0;
     // tokens split in two to close type arguments ('>>' -> '>' '>'), so a failed attempt can undo them
     this.splits = [];
+    // the '<' and '>' tokens around type parameters and arguments, marked for the formatter
+    this.angles = [];
+  }
+
+  /** Mark a '<' or '>' as a type angle bracket, not less-than or greater-than. */
+  angle(tok) {
+    tok.angle = true;
+    this.angles.push(tok);
+    return tok;
   }
 
   /**
@@ -64,6 +73,7 @@ class Parser {
   attempt(f) {
     const p = this.p;
     const mark = this.splits.length;
+    const angles = this.angles.length;
     let r = null;
     try {
       r = f();
@@ -71,6 +81,7 @@ class Parser {
       if (!(err instanceof CompileError)) throw err;
     }
     if (r) return r;
+    while (this.angles.length > angles) delete this.angles.pop().angle;
     while (this.splits.length > mark) {
       const { at, tok } = this.splits.pop();
       this.tokens.splice(at, 2, tok);
@@ -88,13 +99,13 @@ class Parser {
       this.tokens.splice(this.p, 1, a, b);
       this.splits.push({ at: this.p, tok: t });
     }
-    return this.expect('>', context);
+    return this.angle(this.expect('>', context));
   }
 
   /** <T, U> after the name of a struct, enum or function: its type parameters. */
   typeParams(what) {
     if (!this.is('<')) return null;
-    const open = this.next();
+    const open = this.angle(this.next());
     const params = [];
     while (!this.is('>')) {
       const t = this.ident('a type parameter name, like T');
@@ -109,7 +120,7 @@ class Parser {
 
   /** <int, Vec2>: type arguments. */
   typeArgs() {
-    this.expect('<');
+    this.angle(this.expect('<'));
     const args = [this.type()];
     while (this.eat(',')) args.push(this.type());
     const close = this.closeAngle('to close the type arguments');
@@ -1176,7 +1187,7 @@ class Parser {
     if (this.is('?')) {
       const q = this.next();
       const then = this.expr();
-      this.expect(':', "in conditional expression (cond ? a : b)");
+      this.expect(':', "in conditional expression (cond ? a : b)").ternary = true;
       const otherwise = this.expr();
       return { kind: 'Ternary', cond, then, else: otherwise, span: join(cond.span, otherwise.span), opSpan: q };
     }

@@ -4,6 +4,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { compile, formatError, withSourceMapURL, applyFix, PRELUDE } from '../src/compiler.js';
+import { format } from '../src/format.js';
 import { instantiate, takeProfile, profileLines } from '../src/runtime.js';
 import { encodePNG } from '../src/png.js';
 import { GifEncoder } from '../src/gif.js';
@@ -15,6 +16,7 @@ const USAGE = `kiln: a tiny language that compiles to WebAssembly
 usage:
   kiln run <file.kiln> [--frames N]      compile and run main() (and N frames)
   kiln check <file.kiln> [--fix]         type-check only; --fix makes the changes the errors suggest
+  kiln fmt <file.kiln>... [--check]      lay out the files the standard way; --check only lists those it would change
   kiln build <file.kiln> [-o out.wasm]   write the WebAssembly binary and its source map (out.wasm.map)
   kiln wat <file.kiln>                   print the generated WebAssembly text
   kiln render <file.kiln> [-t secs] [-o out.png] [--scale N]
@@ -95,12 +97,46 @@ function fixFile(file) {
   for (const m of made) console.log(`fixed ${m}`);
 }
 
+/**
+ * Format each file in place, or with --check only list the ones that aren't
+ * formatted yet. '-' formats standard input to standard output. A file that
+ * doesn't parse is left alone, and its error shown.
+ */
+function fmtFiles(args) {
+  const check = args.includes('--check');
+  let status = 0;
+  for (const file of args.filter((a) => !a.startsWith('--'))) {
+    let source;
+    try {
+      source = readFileSync(file === '-' ? 0 : file, 'utf8');
+    } catch {
+      console.error(`kiln: can't read '${file}'`);
+      status = 2;
+      continue;
+    }
+    const r = format(source);
+    if (!r.ok) {
+      for (const e of r.errors) console.error(formatError(e, source, file) + '\n');
+      status = Math.max(status, 1);
+    } else if (file === '-') process.stdout.write(r.text);
+    else if (r.changed && check) {
+      console.log(file);
+      status = Math.max(status, 1);
+    } else if (r.changed) {
+      writeFileSync(file, r.text);
+      console.log(`formatted ${file}`);
+    }
+  }
+  process.exit(status);
+}
+
 async function main(argv) {
   const [cmd, file, ...rest] = argv;
   if (!cmd || cmd === '-h' || cmd === '--help' || !file) {
     process.stdout.write(USAGE);
     process.exit(cmd ? 0 : 2);
   }
+  if (cmd === 'fmt') fmtFiles([file, ...rest]);
   if (cmd === 'check' && rest.includes('--fix')) fixFile(file);
   const result = load(file, { profile: cmd === 'profile' });
   const stem = basename(file).replace(/\.kiln$/, '');

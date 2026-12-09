@@ -810,6 +810,8 @@ $('#export').addEventListener('click', () => {
   exportTimer = setTimeout(() => (btn.textContent = 'Export'), 1800);
 });
 
+$('#format').addEventListener('click', () => editor.format());
+
 $('#share').addEventListener('click', async () => {
   const data = await encode(editor.value);
   const url = location.href.split('#')[0] + '#s=' + data;
