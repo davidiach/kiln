@@ -171,6 +171,25 @@ export function lex(src) {
       continue;
     }
 
+    // `raw text`: no escapes, and it can go on over several lines (sprites are written this way)
+    if (c === '`') {
+      i++;
+      while (i < n && src[i] !== '`') {
+        if (src[i] === '\n') {
+          line++;
+          lineStart = i + 1;
+        }
+        i++;
+      }
+      if (i >= n) {
+        i = tokStart + 1;
+        fail('unterminated string literal', 'a string in backticks ends with another backtick: `like this`');
+      }
+      i++;
+      tokens.push({ kind: 'string', text: src.slice(tokStart, i), value: src.slice(tokStart + 1, i - 1).replaceAll('\r', ''), raw: true, ...span() });
+      continue;
+    }
+
     let matched = null;
     for (const p of PUNCT) {
       if (src.startsWith(p, i)) {

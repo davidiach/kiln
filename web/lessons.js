@@ -579,6 +579,49 @@ fn main() {
     check: (c) => /fn\s+\w+\s*<\s*\w+\s*>\s*\(/.test(c.source) && !/fn\s+largest_(int|float)\b/.test(c.source) && c.output.some((l) => l.trim() === '9 2.75'),
   },
   {
+    id: 'sprites',
+    title: 'Sprites',
+    body: `<p><code>sprite(\`...\`)</code> is a picture written in the code, one character per pixel: <code>0</code>-<code>9</code> and <code>a</code>-<code>f</code> are 16 colors (0 black, 3 white, 5 red, 6 orange, 9 green, b blue, ...) and <code>.</code> is see-through. Text in backticks can go over several lines.</p>
+<p>A sprite draws itself: <code>GHOST.draw(x, y)</code>, <code>draw_flipped</code> to face the other way, <code>draw_scaled(x, y, 2)</code> for twice the size, and <code>GHOST.w</code> and <code>GHOST.h</code> are its size.</p>`,
+    task: `Give the ghost red eyes. Put the caret inside its pixels: a pixel editor opens next to them. Pick red (5) and paint over the two black eyes, or type <code>5</code> in place of each <code>0</code>.`,
+    code: `let GHOST = sprite(\`
+  ...3333...
+  ..333333..
+  .33033033.
+  .33333333.
+  .33333333.
+  .33.33.33.
+\`);
+
+fn frame(t: float) {
+  clear(0x1a1c2c);
+  let x = 150 + (sin(t) * 100.0) as int;
+  let y = 110 + (sin(t * 3.0) * 6.0) as int;
+  // twice its size, facing the way it moves
+  if cos(t) < 0.0 { GHOST.draw_scaled_flipped(x, y, 2); } else { GHOST.draw_scaled(x, y, 2); }
+}
+`,
+    solution: `let GHOST = sprite(\`
+  ...3333...
+  ..333333..
+  .33533533.
+  .33333333.
+  .33333333.
+  .33.33.33.
+\`);
+
+fn frame(t: float) {
+  clear(0x1a1c2c);
+  let x = 150 + (sin(t) * 100.0) as int;
+  let y = 110 + (sin(t * 3.0) * 6.0) as int;
+  // twice its size, facing the way it moves
+  if cos(t) < 0.0 { GHOST.draw_scaled_flipped(x, y, 2); } else { GHOST.draw_scaled(x, y, 2); }
+}
+`,
+    // red pixels on the screen: the ghost's new eyes
+    check: (c) => c.screen.count(({ r, g, b }) => r > 180 && g < 110 && b < 90, 0, 0, 320, 240, 1) >= 4,
+  },
+  {
     id: 'sound',
     title: 'Sound',
     body: `<p><code>sound(wave, from_hz, to_hz, seconds, volume)</code> plays a sound whose pitch slides from the first frequency to the second. <code>note(60)</code> gives middle C in Hz, and each step up is a semitone.</p>

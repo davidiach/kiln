@@ -28,6 +28,7 @@ const EXAMPLES = [
   ['synth', 'Synthesizer (audio(t))'],
   ['dodge', 'Stardust (a game, with sound)'],
   ['snake', 'Snake (generics)'],
+  ['meadow', 'Meadow (sprites)'],
 ];
 
 const IMPORT = /^import\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"];?[ \t]*$/gm;

@@ -289,7 +289,7 @@ test('in every example, each hover covers a name in your code', () => {
 
 test('in every example, every name has a tip, except where a type parameter is declared', () => {
   const dir = new URL('../examples/', import.meta.url);
-  const words = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*")|\b(\d[\w.]*)|([A-Za-z_]\w*)/g;
+  const words = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*"|`[^`]*`)|\b(\d[\w.]*)|([A-Za-z_]\w*)/g;
   const keywords = new Set('fn let var const if else while for in break continue return true false as export struct enum impl match self int float bool str f32x4 i32x4 boolx4 f64x2 boolx2 _'.split(' '));
   for (const f of readdirSync(dir).filter((x) => x.endsWith('.kiln'))) {
     const code = readFileSync(new URL(f, dir), 'utf8');

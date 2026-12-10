@@ -41,7 +41,7 @@ test('names in scope come first, then the rest of the program, the prelude and b
   assert.deepEqual(all.slice(0, 2), ['v', 'speed']);
   assert.ok(all.indexOf('make') < all.indexOf('rect') && all.indexOf('rect') < all.indexOf('sqrt') && all.indexOf('sqrt') < all.indexOf('while'));
   // what's typed narrows it, by prefix, then by a part after _
-  assert.deepEqual(offered('let v = Vec2(3.0, 4.0);\n', 'sp'), ['speed', 'KEY_SPACE']);
+  assert.deepEqual(offered('let v = Vec2(3.0, 4.0);\n', 'sp'), ['speed', 'sprite', 'Sprite', 'KEY_SPACE']);
   assert.deepEqual(offered('let v = Vec2(3.0, 4.0);\n', 'to').slice(0, 2), ['total', 'to_bits']);
   assert.ok(offered('let v = Vec2(3.0, 4.0);\n', 'down').includes('key_down'));
   // nothing to offer when the name is all there, even if longer ones start with it
@@ -90,7 +90,7 @@ test('nothing is offered in comments, strings, numbers, or where a new name goes
   assert.deepEqual(offered(at, 'let sp'), []);
   assert.deepEqual(offered(at, 'fn ma'), []);
   // after a string, names again
-  assert.deepEqual(offered(at, 'print("a", sp'), ['speed', 'KEY_SPACE']);
+  assert.deepEqual(offered(at, 'print("a", sp'), ['speed', 'sprite', 'Sprite', 'KEY_SPACE']);
 });
 
 test('positions are mapped through what was typed since the last compile', () => {
@@ -109,9 +109,9 @@ test('positions are mapped through what was typed since the last compile', () =>
   // a local can be used up to the brace that ends its block
   const end = src.lastIndexOf('}');
   const tail = `${src.slice(0, end)}sp${src.slice(end)}`;
-  assert.deepEqual(completions(tail, end + 2, info).items.map((x) => x.label), ['speed', 'KEY_SPACE']);
+  assert.deepEqual(completions(tail, end + 2, info).items.map((x) => x.label), ['speed', 'sprite', 'Sprite', 'KEY_SPACE']);
   const outside = `${src}\nfn more() { sp }`;
-  assert.deepEqual(completions(outside, outside.length - 2, info).items.map((x) => x.label), ['KEY_SPACE']);
+  assert.deepEqual(completions(outside, outside.length - 2, info).items.map((x) => x.label), ['sprite', 'Sprite', 'KEY_SPACE']);
 });
 
 test('in snake: the generic types and their copies', () => {

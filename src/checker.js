@@ -8,6 +8,7 @@
 //   expr.sym         resolved symbol for identifiers, calls and indexing
 
 import { CompileError, suggest } from './errors.js';
+import { PALETTE, parseSprite } from './sprites.js';
 import { INTRINSICS, IMPORTS, SPECIAL, FOLDABLE, nearest, isBuiltinName, signatureText } from './builtins.js';
 import {
   isStruct, isTuple, isEnum, isSlice, sliceOf, holdsSlice, isAggregate, isPlainEnum, holdsEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
@@ -106,6 +107,10 @@ class Checker {
     this.globals = [];
     this.arrays = [];
     this.consts = [];
+    this.spritePixels = []; // the colors of every sprite(...) in the program, one int per pixel (-1: none)
+    this.spriteAt = new Map(); // a sprite's size and colors -> where they start in spritePixels
+    this.spriteLits = []; // the sprites written in the user's code: { start, end, w, h, palette }
+    this.spriteList = []; // [w, h, at] of each sprite, in the order of spritePixels
     this.structs = [];
     this.enums = [];
     this.impls = [];
@@ -261,6 +266,7 @@ class Checker {
     top.push({ name: 'print', kind: 'func', text: 'fn print(...)    (built in)', origin: 'builtin' });
     top.push({ name: 'len', kind: 'func', text: 'fn len(array, slice or str) -> int    (built in)', type: 'int', origin: 'builtin' });
     top.push({ name: 'select', kind: 'func', text: 'fn select(cond, a, b)    (built in)', origin: 'builtin' });
+    top.push({ name: 'sprite', kind: 'func', text: 'fn sprite(pixels: str, palette: [int]) -> Sprite    (built in)', type: 'Sprite', origin: 'builtin' });
 
     const members = {};
     const add = (key, m) => (members[key] ??= []).some((x) => x.name === m.name) || members[key].push(m);
@@ -399,6 +405,12 @@ class Checker {
     for (const fn of this.funcs) if (fn.decl.anonymous) this.checkFn(fn);
     this.origin = 'user';
     this.checkEntryPoints();
+    // the prelude's __sprite_pixels holds what the sprite(...) calls found
+    const atlas = this.top.get('__sprite_pixels');
+    if (atlas?.kind === 'array' && atlas.elem === 'int' && this.spritePixels.length) {
+      atlas.init = this.spritePixels;
+      atlas.size = this.spritePixels.length;
+    }
   }
 
   // ------------------------------------------------------------ declarations
@@ -2365,6 +2377,7 @@ class Checker {
       this.hover(e.calleeSpan, () => this.fnText(sym), this.defOf(sym), sym.ret);
       return sym.ret;
     }
+    if (name === 'sprite') return this.spriteCall(e);
     if (name === 'print' || name === 'select' || name === 'len') {
       const t = name === 'print' ? this.printCall(e) : name === 'select' ? this.selectCall(e) : this.lenCall(e);
       if (t !== 'error') {
@@ -2709,6 +2722,89 @@ class Checker {
     return sliceOf(sym.elem);
   }
 
+  /**
+   * sprite(`rows`) or sprite(`rows`, palette): pixel art, turned into a
+   * Sprite(w, h, at) while compiling (see sprites.js), so it's a constant.
+   */
+  spriteCall(e) {
+    e.builtin = 'sprite';
+    const Sp = this.top.get('Sprite');
+    const sig = 'sprite(pixels: str, palette: [int]) -> Sprite';
+    this.hover(e.calleeSpan, () => `fn ${sig}    (built in)`, null, Sp);
+    if (e.args.length < 1 || e.args.length > 2) {
+      e.args.forEach((a) => this.expr(a));
+      this.err(`'sprite' takes 1 or 2 arguments but ${e.args.length} ${e.args.length === 1 ? 'was' : 'were'} given`, e.span, 'sprite(`..7..`), or with a palette of your own: sprite(`..1..`, [0x000000, 0xffffff])');
+      return 'error';
+    }
+    const [lit, pal] = e.args;
+    const t = this.expr(lit);
+    let ok = t !== 'error';
+    if (ok && (t !== 'str' || typeof lit.constValue !== 'string')) {
+      this.err(t === 'str' ? "a sprite's pixels must be known while compiling" : `a sprite's pixels are written as a string, not ${article(t)}`, lit.span, 'write them in backticks, a row per line, like sprite(`..77..`)');
+      ok = false;
+    }
+    let palette = PALETTE;
+    if (pal) {
+      palette = this.spritePalette(pal);
+      if (!palette) ok = false;
+    }
+    if (!ok || !Sp) return 'error';
+    const text = lit.constValue;
+    const p = parseSprite(text, palette.length);
+    if (p.error) {
+      this.err(p.error, lit.kind === 'Str' && lit.raw ? spanIn(lit.span, text, p.offset, p.length) : lit.span, p.hint);
+      return 'error';
+    }
+    const colors = p.rows.flat().map((v) => (v < 0 ? -1 : palette[v]));
+    const key = `${p.w}x${p.h}:${colors.join(',')}`;
+    let at = this.spriteAt.get(key);
+    if (at === undefined) {
+      at = this.spritePixels.length;
+      this.spriteAt.set(key, at);
+      this.spritePixels.push(...colors);
+      this.spriteList.push([p.w, p.h, at]);
+    }
+    if (this.origin === 'user' && lit.kind === 'Str' && !this.spriteLits.some((s) => s.start === lit.span.start)) {
+      this.spriteLits.push({ start: lit.span.start, end: lit.span.end, w: p.w, h: p.h, palette });
+    }
+    e.constValue = [p.w, p.h, at];
+    return Sp;
+  }
+
+  /** A sprite's own palette: a list of colors, or a 'let' array of them. */
+  spritePalette(pal) {
+    const hint = 'a palette is a list of up to 16 colors, like [0x000000, 0xffffff], or the name of a let array of them';
+    let colors = null;
+    if (pal.kind === 'ArrayLit') {
+      const types = pal.elements.map((x) => this.expr(x, 'int'));
+      if (types.includes('error')) return null;
+      const bad = pal.elements.find((x, i) => types[i] !== 'int' || typeof x.constValue !== 'number');
+      if (bad) {
+        this.err(bad.type === 'int' ? 'the colors of a palette must be known while compiling' : `a palette's colors are ints like 0xff8800, not ${article(bad.type)}`, bad.span, hint);
+        return null;
+      }
+      colors = pal.elements.map((x) => x.constValue);
+    } else if (pal.kind === 'Ident' && this.lookup(pal.name)?.kind === 'array') {
+      const sym = this.lookup(pal.name);
+      this.hover(pal.span, () => this.symText(sym), this.defOf(sym));
+      if (!this.resolveArray(sym)) return null;
+      if (sym.mutable || sym.elem !== 'int' || !sym.init) {
+        this.err(`'${sym.name}' can't be a palette: ${sym.mutable ? "its colors could change while the program runs, so it must be declared with 'let'" : sym.elem !== 'int' ? `its elements are ${sym.elem}, not colors` : 'it has no colors'}`, pal.span, hint);
+        return null;
+      }
+      colors = sym.init.slice(0, sym.size);
+    } else {
+      const t = this.expr(pal);
+      if (t !== 'error') this.err(`a sprite's palette can't be ${article(t)}`, pal.span, hint);
+      return null;
+    }
+    if (!colors.length || colors.length > 16) {
+      this.err(`a palette has 1 to 16 colors (0-9 and a-f), and this one has ${colors.length}`, pal.span, hint);
+      return null;
+    }
+    return colors;
+  }
+
   lenCall(e) {
     e.builtin = 'len';
     if (e.args.length !== 1) {
@@ -2845,6 +2941,7 @@ class Checker {
         return;
       }
       case 'Call': {
+        if (e.builtin === 'sprite') return; // spriteCall made it
         if (e.ctor) {
           const vals = e.args.map((a) => a.constValue);
           if (vals.some((v) => v === undefined)) return;
@@ -3568,6 +3665,20 @@ export function printImport(t) {
   if (t === 'f32x4') return '__print_f32';
   if (isVector(t)) return `__print_${laneType(t)[0]}`;
   return `__print_${t[0]}`;
+}
+
+/** The span of text[offset, offset + length) inside a `raw string` literal at `span`. */
+function spanIn(span, text, offset, length) {
+  let line = span.line;
+  let col = span.col + 1;
+  for (let i = 0; i < offset; i++) {
+    if (text[i] === '\n') {
+      line++;
+      col = 1;
+    } else col++;
+  }
+  const start = span.start + 1 + offset;
+  return { start, end: start + Math.max(length, 1), line, col };
 }
 
 function article(t) {

@@ -3,9 +3,12 @@
 // what the name under the mouse is, and, for the name at the caret, its
 // declaration and other uses marked (Ctrl/Cmd+click or F12 goes to the
 // declaration, F2 renames it everywhere), and a list of the names that can
-// go where you're typing (Ctrl+Space opens it).
+// go where you're typing (Ctrl+Space opens it). With the caret in a
+// sprite(`...`) literal, a pixel editor opens over the code (see spriteedit.js).
 
-import { highlightKiln, escapeHtml } from './highlight.js';
+import { highlightKiln, escapeHtml, findSprites } from './highlight.js';
+import { createSpriteEditor } from './spriteedit.js';
+import { PALETTE } from '../src/sprites.js';
 import { completions, signatureAt } from './complete.js';
 import { format, mapOffset } from '../src/format.js';
 
@@ -35,9 +38,65 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
   let debugValues = null; // while stopped: where each variable is declared -> its value there
   const debugBar = root.querySelector('.debug-line');
   let lastValue = '';
+  // Sprites: the literals in the code, with their colors, and the one the pixel editor shows.
+  let sprites = [];
+  let compiledSprites = null; // { list, source }: what the last compile found, for palettes given by name
+  let spriteShown = null; // where the call of the literal in the pixel editor starts
+  let spriteDismissed = null; // the literal whose editor was closed: not again until the caret leaves it
+  const spriteEd = createSpriteEditor(root.querySelector('.code'), {
+    onEdit(text) {
+      const s = sprites.find((x) => x.call === spriteShown);
+      if (!s) return;
+      ta.focus();
+      ta.setSelectionRange(s.start, s.end);
+      insert(text);
+    },
+    onClose() {
+      spriteDismissed = spriteShown;
+      spriteShown = null;
+      ta.focus();
+    },
+  });
+
+  /** The colors of each sprite literal: written after it, the default ones, or (by name) from the last compile. */
+  function findSpriteColors() {
+    const found = findSprites(ta.value);
+    const known = compiledSprites?.list ?? [];
+    found.forEach((s, i) => {
+      if (s.palette !== null) s.palette ??= PALETTE;
+      else if (compiledSprites?.source === ta.value) s.palette = known.find((k) => k.start === s.start - 1)?.palette ?? null;
+      else s.palette = known.length === found.length ? known[i].palette : null;
+    });
+    return found;
+  }
+
+  /** Open the pixel editor on the literal the caret is in, or close it when the caret leaves. */
+  function updateSpriteEditor() {
+    if (document.activeElement !== ta && !spriteEd.open) return;
+    if (spriteEd.busy) return;
+    const at = ta.selectionStart;
+    const s = ta.selectionStart === ta.selectionEnd ? sprites.find((x) => x.closed && at >= x.start && at <= x.end) : null;
+    if (spriteDismissed !== null && s?.call !== spriteDismissed) spriteDismissed = null;
+    if (!s || !s.palette || s.call === spriteDismissed) {
+      if (spriteEd.open && document.activeElement === ta) spriteEd.hide();
+      spriteShown = null;
+      return;
+    }
+    if (spriteShown !== s.call) spriteEd.hide();
+    metrics ??= measure();
+    const line = ta.value.slice(0, s.call).split('\n').length;
+    const top = metrics.padT + line * metrics.lineH - ta.scrollTop + 4;
+    // beside the pixels if there's room, else under them
+    const text = ta.value.slice(s.start, s.end);
+    const lines = ta.value.slice(lineStartOf(s.call), s.end + 2).split('\n');
+    const right = metrics.padL + Math.max(...lines.map((l) => l.length)) * metrics.charW - ta.scrollLeft;
+    const below = metrics.padT + (line + text.split('\n').length) * metrics.lineH - ta.scrollTop + 4;
+    spriteShown = spriteEd.show(text, s.palette, top, { below, right }) ? s.call : null;
+  }
 
   function render() {
-    code.innerHTML = highlightKiln(ta.value, linkMark ? [...marks, ...useMarks, linkMark] : [...marks, ...useMarks]) + '\n';
+    sprites = findSpriteColors();
+    code.innerHTML = highlightKiln(ta.value, linkMark ? [...marks, ...useMarks, linkMark] : [...marks, ...useMarks], sprites) + '\n';
     const n = ta.value.split('\n').length;
     if (n !== lineCount || errorLines.size || gutter.querySelector('.bad')) {
       lineCount = n;
@@ -48,6 +107,7 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
     }
     paintStops();
     sync();
+    updateSpriteEditor();
   }
 
   /** Mark the lines with breakpoints, and the one the program is stopped before. */
@@ -605,7 +665,9 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
     closeSignature();
     hideTip();
     sync();
+    if (spriteEd.open) updateSpriteEditor();
   });
+  document.addEventListener('selectionchange', () => document.activeElement === ta && updateSpriteEditor());
 
   ta.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
@@ -634,6 +696,14 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
       e.preventDefault();
       e.stopPropagation();
       closeSignature();
+      return;
+    }
+    if (e.key === 'Escape' && spriteEd.open) {
+      e.preventDefault();
+      e.stopPropagation();
+      spriteEd.hide();
+      spriteDismissed = spriteShown;
+      spriteShown = null;
       return;
     }
     if (e.key === ' ' && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
@@ -722,6 +792,8 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
     setValue(v) {
       ta.value = v;
       lastValue = v;
+      spriteEd.hide();
+      spriteShown = spriteDismissed = compiledSprites = null;
       breakpoints = new Set();
       debugLine = null;
       ta.scrollTop = 0;
@@ -734,6 +806,12 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
       closeCompletions();
       closeSignature();
       render();
+    },
+    /** What the last compile found about the sprite literals: [{ start, palette }] in `source`. */
+    setSprites(list, source) {
+      if (!list) return;
+      compiledSprites = { list, source };
+      if (sprites.some((s) => s.palette === null)) render();
     },
     /** heat: Map of line -> 0..1, or null to clear it. */
     setHeat(h) {

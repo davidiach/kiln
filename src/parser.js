@@ -1308,7 +1308,7 @@ class Parser {
         return { kind: 'Float', value: t.value, span: t };
       case 'string':
         this.next();
-        return { kind: 'Str', value: t.value, span: t };
+        return { kind: 'Str', value: t.value, raw: !!t.raw, span: t };
       case 'ident': {
         this.next();
         if (this.is('<')) {

@@ -286,4 +286,76 @@ fn fbm(x: float, y: float, octaves: int) -> float {
   }
   return sum;
 }
+
+// ---- sprites: pixel art written in the code with sprite(\`...\`)
+
+// The colors of every sprite in the program, one int per pixel (-1 for
+// none). The compiler fills it in.
+let __sprite_pixels = [-1];
+
+// w by h pixels, whose colors start at __sprite_pixels[at].
+struct Sprite { w: int, h: int, at: int }
+
+impl Sprite {
+  // Draw it with its top-left corner at (x, y).
+  fn draw(self, x: int, y: int) {
+    for j in max(-y, 0)..min(self.h, HEIGHT - y) {
+      let from = self.at + j * self.w;
+      let to = (y + j) * WIDTH + x;
+      for i in max(-x, 0)..min(self.w, WIDTH - x) {
+        let c = __sprite_pixels[from + i];
+        if c >= 0 { screen[to + i] = c; }
+      }
+    }
+  }
+
+  // Mirrored left to right: the same character facing the other way.
+  fn draw_flipped(self, x: int, y: int) {
+    for j in max(-y, 0)..min(self.h, HEIGHT - y) {
+      let from = self.at + j * self.w + self.w - 1;
+      let to = (y + j) * WIDTH + x;
+      for i in max(-x, 0)..min(self.w, WIDTH - x) {
+        let c = __sprite_pixels[from - i];
+        if c >= 0 { screen[to + i] = c; }
+      }
+    }
+  }
+
+  // Each pixel drawn as a size by size square.
+  fn draw_scaled(self, x: int, y: int, size: int) {
+    for j in 0..self.h {
+      for i in 0..self.w {
+        let c = __sprite_pixels[self.at + j * self.w + i];
+        if c >= 0 { rect(x + i * size, y + j * size, size, size, c); }
+      }
+    }
+  }
+
+  // Scaled, and mirrored left to right.
+  fn draw_scaled_flipped(self, x: int, y: int, size: int) {
+    for j in 0..self.h {
+      for i in 0..self.w {
+        let c = __sprite_pixels[self.at + j * self.w + self.w - 1 - i];
+        if c >= 0 { rect(x + i * size, y + j * size, size, size, c); }
+      }
+    }
+  }
+
+  // Its shape in one color: a flash when something is hit, or a shadow.
+  fn draw_color(self, x: int, y: int, color: int) {
+    for j in max(-y, 0)..min(self.h, HEIGHT - y) {
+      let from = self.at + j * self.w;
+      let to = (y + j) * WIDTH + x;
+      for i in max(-x, 0)..min(self.w, WIDTH - x) {
+        if __sprite_pixels[from + i] >= 0 { screen[to + i] = color; }
+      }
+    }
+  }
+
+  // The color of its pixel (i, j), or -1 where it has none (or outside it).
+  fn pixel(self, i: int, j: int) -> int {
+    if i < 0 || i >= self.w || j < 0 || j >= self.h { return -1; }
+    return __sprite_pixels[self.at + j * self.w + i];
+  }
+}
 `;

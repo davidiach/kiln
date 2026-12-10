@@ -3,9 +3,36 @@
 const KEYWORDS = new Set(['fn', 'let', 'var', 'const', 'if', 'else', 'while', 'for', 'in', 'break', 'continue', 'return', 'true', 'false', 'as', 'export', 'struct', 'enum', 'impl', 'match', 'self']);
 const TYPES = new Set(['int', 'float', 'bool', 'str', 'f32x4', 'i32x4', 'boolx4', 'f64x2', 'boolx2']);
 
-const TOKEN = /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"\\\n]|\\.)*"?)|(0[xX][0-9a-fA-F_]*|0[bB][01_]*|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)|([A-Za-z_]\w*)|(\s+)|([\s\S])/g;
+const TOKEN = /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"\\\n]|\\.)*"?|`[^`]*`?)|(0[xX][0-9a-fA-F_]*|0[bB][01_]*|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)|([A-Za-z_]\w*)|(\s+)|([\s\S])/g;
 
 export const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+/**
+ * The sprite(`...`) literals in Kiln source: where each one's text starts
+ * and ends (inside the backticks), whether it's closed, and the palette
+ * written after it, if it's a list of numbers.
+ */
+export function findSprites(src) {
+  const out = [];
+  const toks = kilnTokens(src).filter(([, , cls]) => cls !== '' && cls !== 'c');
+  for (let k = 2; k < toks.length; k++) {
+    const [a, b, cls] = toks[k];
+    if (cls !== 's' || src[a] !== '`' || src.slice(toks[k - 1][0], toks[k - 1][1]) !== '(' || src.slice(toks[k - 2][0], toks[k - 2][1]) !== 'sprite') continue;
+    const closed = b - a >= 2 && src[b - 1] === '`';
+    const sprite = { start: a + 1, end: closed ? b - 1 : b, closed, call: toks[k - 2][0] };
+    const m = /^\s*,\s*\[([^\]]*)\]\s*\)/.exec(src.slice(b));
+    if (m) {
+      const colors = m[1].split(',').map((x) => x.trim()).filter(Boolean);
+      if (colors.length && colors.every((x) => /^(0x[0-9a-f_]+|\d[\d_]*)$/i.test(x))) sprite.palette = colors.map((x) => Number(x.replaceAll('_', '')) | 0);
+    } else if (/^\s*,/.test(src.slice(b))) sprite.palette = null; // named: only the compiler knows
+    out.push(sprite);
+  }
+  return out;
+}
+
+const hex6 = (c) => `#${(c & 0xffffff).toString(16).padStart(6, '0')}`;
+/** Dark text on a light pixel, light text on a dark one. */
+const inkOn = (c) => (0.299 * ((c >> 16) & 255) + 0.587 * ((c >> 8) & 255) + 0.114 * (c & 255) > 140 ? 'dark' : 'light');
 
 /** Split Kiln source into [start, end, className] runs. */
 function kilnTokens(src) {
@@ -36,7 +63,7 @@ function kilnTokens(src) {
  * classes: "err" (a compile error's wavy underline) unless a third element
  * names others, like [start, end, 'use def'].
  */
-export function highlightKiln(src, marks = []) {
+export function highlightKiln(src, marks = [], sprites = []) {
   const bounds = new Set();
   for (const [a, b] of marks) {
     bounds.add(a);
@@ -44,7 +71,24 @@ export function highlightKiln(src, marks = []) {
   }
   const marksAt = (pos) => marks.filter(([a, b]) => pos >= a && pos < b).map((m) => m[2] ?? 'err');
   let html = '';
-  for (const [start, end, cls] of kilnTokens(src)) {
+  // a sprite's pixels in their colors: [start, end, 'px dark', '--px:#f08c2c']
+  const runs = [];
+  const pixels = new Map(sprites.filter((s) => s.palette).map((s) => [s.start - 1, s]));
+  for (const run of kilnTokens(src)) {
+    const sp = pixels.get(run[0]);
+    if (!sp) {
+      runs.push(run);
+      continue;
+    }
+    runs.push([run[0], sp.start, 's']);
+    for (let i = sp.start; i < sp.end; i++) {
+      const d = '0123456789abcdef'.indexOf(src[i].toLowerCase());
+      const c = sp.palette[d];
+      runs.push(d >= 0 && c !== undefined ? [i, i + 1, `px ${inkOn(c)}`, `--px:${hex6(c)}`] : [i, i + 1, src[i] === '.' ? 'px-none' : 's']);
+    }
+    if (sp.end < run[1]) runs.push([sp.end, run[1], 's']);
+  }
+  for (const [start, end, cls, style] of runs) {
     // split the token wherever an error range begins or ends inside it
     let cuts = [start];
     for (const b of bounds) if (b > start && b < end) cuts.push(b);
@@ -54,7 +98,7 @@ export function highlightKiln(src, marks = []) {
       const a = cuts[i];
       const piece = escapeHtml(src.slice(a, cuts[i + 1]));
       const classes = [cls, ...marksAt(a)].filter(Boolean).join(' ');
-      html += classes ? `<span class="${classes}">${piece}</span>` : piece;
+      html += classes ? `<span class="${classes}"${style ? ` style="${style}"` : ''}>${piece}</span>` : piece;
     }
   }
   // An error at the very end (e.g. a missing '}') still needs something to underline.

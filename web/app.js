@@ -193,6 +193,7 @@ function doCompile({ profile = activeTab === 'profile' } = {}) {
   lastResult = r;
   editor.setHovers(r.hovers, src);
   editor.setNames(r.names, r.hovers, src);
+  editor.setSprites(r.sprites, src);
   runtimeError = null;
   if (r.ok) {
     lastGood = r;

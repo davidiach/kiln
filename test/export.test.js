@@ -80,7 +80,8 @@ test('the playground carries the player for its Export button; kiln html writes 
     assert.match(res.stdout, /wrote .*game\.html \(\d+ KB, with \d+ bytes of wasm\)/);
     const html = readFileSync(out, 'utf8');
     assert.match(html, /<title>sand<\/title>/);
-    assert.ok(html.length < 120 * 1024, `${html.length} bytes`);
+    // the player is the runtime, the host, the runner, audio and the touch pad: no compiler, no debugger
+    assert.ok(html.length < 128 * 1024, `${html.length} bytes`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

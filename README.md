@@ -58,9 +58,9 @@ offline, from `file://`. There's nothing to install: the project has zero depend
 
 ### The guided tour
 
-New to Kiln? Press **Tour** in the playground (or open `#tour`). Fifteen short lessons cover printing, types,
-drawing, loops, animation, input, functions, arrays, slices, structs, enums, functions as values, generics, sound, and finally the
-WebAssembly your code turns into.
+New to Kiln? Press **Tour** in the playground (or open `#tour`). Sixteen short lessons cover printing, types,
+drawing, loops, animation, input, functions, arrays, slices, structs, enums, functions as values, generics, sprites,
+sound, and finally the WebAssembly your code turns into.
 Each lesson explains one idea, gives you a starter program and sets one small task.
 
 ![A lesson in the guided tour, checked off after drawing a house](docs/img/tour.jpg)
@@ -180,6 +180,14 @@ much each statement does, so they're only compiled in while the tab is open. `ta
 `profileLines(...)` in [`src/runtime.js`](src/runtime.js) read them.
 
 The same report is on the command line: `kiln profile examples/sand.kiln` runs 60 frames and prints the hottest lines.
+
+### Paint sprites in the code
+
+A sprite is pixel art written in the program (see [Sprites](#sprites)), and the editor shows each of its pixels in
+its color. Put the caret inside one and a pixel editor opens beside it: paint with the left button, rub out with the
+right, fill an area, flip it, or change its size, and the code changes as you go, a stroke at a time (so **Ctrl+Z**
+takes a stroke back). The running program picks up the new pixels like any other edit, without starting again: in
+the Meadow example, the fox changes while it walks. **Esc** closes the pixel editor until the caret leaves the sprite.
 
 ### Record a GIF
 
@@ -369,7 +377,8 @@ fn main() {
 }
 ```
 
-- **Types:** `int` (i32), `float` (f64), `bool`, `str`, structs, enums, SIMD vectors, fixed-size global arrays of any of
+- **Types:** `int` (i32), `float` (f64), `bool`, `str` (in `"quotes"`, or in `` `backticks` `` as written, over
+  several lines if need be), structs, enums, SIMD vectors, [sprites](#sprites), fixed-size global arrays of any of
   those except `str`, [slices](#slices) of those arrays, and [functions](#function-values) like `fn(float) -> float`.
 - **No silent conversions.** `int + float` is an error that suggests `as float`. One concession for
   comfort: integer *literals* (and untyped integer constants) adapt to float context, so `x * 2` works when `x` is a float.
@@ -1045,6 +1054,55 @@ against the scalar `float` version:
 There is no scalar `f32` type: on current CPUs, scalar f32 and f64 add and multiply run at the same speed, so the gain
 comes from the lanes. Lanes are always named, never indexed with a variable.
 
+### Sprites
+
+`sprite(...)` turns pixel art written in the code into a `Sprite`, while compiling. Each character is a pixel: `0`-`9`
+and `a`-`f` pick one of 16 colors and `.` is see-through. The text goes in backticks, which can span lines, and the
+spaces around each row are ignored, so the rows can be indented with the code.
+
+```rust
+let FOX = sprite(`
+  ...........6..6.
+  ..........66.66.
+  ..........666666
+  .33.......666066
+  3366......666660
+  .366666666666633
+  ..666666666663..
+  ..66666666666...
+  ..6.6......6.6..
+  ..4.4......4.4..
+`);
+let HEART = sprite(`
+  .1.1.
+  11111
+  .111.
+  ..1..
+`, [0xffffff, 0xe03050]);         // a palette of its own: 0 is white, 1 is red
+
+fn frame(t: float) {
+  clear(0x7cc4f0);
+  FOX.draw(20, 100);                // its top-left corner at (20, 100)
+  FOX.draw_flipped(80, 100);        // facing the other way
+  FOX.draw_scaled(140, 80, 2);      // twice the size; draw_scaled_flipped mirrors it too
+  FOX.draw_color(220, 100, 0x000000);   // its shape in one color: a shadow, or a flash when hit
+  if HEART.pixel(1, 0) >= 0 { ... } // the color of a pixel, or -1 where it has none
+}
+```
+
+- **The palette** has 16 colors: 0 black, 1 dark gray, 2 gray, 3 white, 4 brown, 5 red, 6 orange, 7 yellow, 8 dark
+  green, 9 green, a dark blue, b blue, c sky blue, d purple, e pink and f peach. A sprite can have its own instead:
+  a list of up to 16 colors after the pixels, or the name of a `let` array of them.
+- **A sprite is a constant.** `Sprite` is a struct in the prelude, `Sprite(w, h, at)`: its size, and where its colors
+  start in an array that holds every sprite of the program, one int per pixel (`-1` for none). So `FOX.w` and
+  `FOX.h` are its size, sprites can go in variables, arrays and fields (`let frames = [WALK_1, WALK_2];`), and the
+  same picture written twice is kept once. Drawing clips at the edges of the screen.
+- **Mistakes point at the pixel:** `'x' isn't a pixel`, `row 3 of this sprite is 7 pixels wide, but row 1 is 8`, or
+  `'4' is past the end of this sprite's palette, which has 2 colors`.
+
+The [meadow](examples/meadow.kiln) example has a fox with two frames of walking, butterflies with two of flapping,
+flowers and clouds, all written this way.
+
 ### Sound
 
 ```rust
@@ -1152,6 +1210,7 @@ source ──lex──▶ tokens ──parse──▶ AST ──check──▶ t
 | [`src/codegen.js`](src/codegen.js) | Emits wasm instructions and a matching WAT listing side by side; strips dead code |
 | [`src/wasm.js`](src/wasm.js) | LEB128, section encoding, the opcode table |
 | [`src/prelude.js`](src/prelude.js) | The standard library, in Kiln |
+| [`src/sprites.js`](src/sprites.js) | Sprite literals: the default palette, reading the rows, and writing them back for the pixel editor |
 | [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version, saves |
 | [`src/debug.js`](src/debug.js) | Running a frame up to a stop and reading the variables there, for the debugger (the exported player leaves it out) |
 | [`src/sound.js`](src/sound.js), [`src/synth.js`](src/synth.js) | The sound spec, and an offline synth with a WAV encoder |
@@ -1237,6 +1296,12 @@ A few details I enjoyed:
   frame, so the playground can step through it up to the breakpoint. Setting or clearing one swaps in a new build of
   the same program: it carries on from a save of the old one, so the saves of earlier frames still fit it and the
   history to rewind through stays.
+- **Sprites cost nothing to load.** The checker reads each `sprite(...)` literal, appends its colors to the prelude's
+  `__sprite_pixels` (a `let` array, so they're in the module's data) and makes the call a constant `Sprite(w, h, at)`.
+  Drawing is a loop in Kiln over the visible rows and columns. A live edit that resizes a sprite moves the pixels of
+  the ones after it, so the state manifest lists every sprite's `[w, h, at]`, and a global that held the third sprite
+  of the old version holds the third of the new one. The pixel editor parses and writes the literal with the same
+  code as the compiler ([`src/sprites.js`](src/sprites.js)).
 - **Watching a global needs no new build.** The worker reads the exported globals that hold the watched ones before
   and after each live frame, so watching costs a frame a few reads. When a frame changed one, stepping through it
   compares them again at every step, call and return, and stops at the first step after a change, naming the global,
@@ -1347,7 +1412,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 420 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger, breakpoints and watched globals, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 432 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger, breakpoints and watched globals, sprites, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -1368,7 +1433,9 @@ maps are per statement too, not per expression. Live edits match state by name, 
 formatter keeps your line breaks: it doesn't wrap long lines or join short ones. The debugger steps through
 `frame()`; it can't stop `main()` or `audio()`, stop a frame while it runs (it pauses after it, then runs it again up
 to the breakpoint), or change a local. Only globals can be watched, not arrays or the lanes of a vector, and a frame
-pauses the program only if it leaves a watched global changed: one that changes it and puts it back runs on.
+pauses the program only if it leaves a watched global changed: one that changes it and puts it back runs on. Sprites
+can't be rotated or given another palette while the program runs (`draw_color` is the one recoloring), and the pixel
+editor waits for a sprite whose palette is a name until the code compiles.
 
 ## License
 

@@ -336,6 +336,14 @@ function merge(od, nd, ov, bv, count) {
   }
   if (nd.struct) {
     if (!od.struct) return reset(nd, bv, count);
+    if (nd.struct === 'Sprite' && od.struct === 'Sprite' && count.sprite) {
+      const moved = count.sprite(ov);
+      if (moved === null) return reset(nd, bv, count);
+      if (moved) {
+        count.kept++;
+        return moved;
+      }
+    }
     return nd.fields.map(([name, fd], j) => {
       const k = od.fields.findIndex((f) => f[0] === name);
       return k < 0 ? reset(fd, bv[j], count) : merge(od.fields[k][1], fd, ov[k], bv[j], count);
@@ -452,6 +460,14 @@ export function transferState(from, to) {
     const k = b.functions.findIndex(([n, ty]) => n === name && ty === t);
     return k < 0 ? undefined : k + 1;
   };
+  // A sprite is where its pixels are in the program's sprite data, which an
+  // edit can move: it becomes the sprite in the same place in the new list,
+  // or resets if there's none. One the program made itself stays as it is.
+  const moveSprite = (v) => {
+    const k = (a.sprites ?? []).findIndex((s) => s[0] === v[0] && s[1] === v[1] && s[2] === v[2]);
+    if (k < 0) return undefined;
+    return b.sprites?.[k] ? [...b.sprites[k]] : null;
+  };
   const note = (entry, count) => {
     if (entry.origin !== 'user') return;
     const list = count.reset === 0 ? report.kept : count.kept === 0 ? report.reset : report.partly;
@@ -494,7 +510,7 @@ export function transferState(from, to) {
       if (!e) return zeroLeaf(newLeaves[i]);
       return newLeaves[i] === 'str' ? newText(e.value) : e.value;
     };
-    const count = { kept: 0, reset: 0, slice: moveSlice };
+    const count = { kept: 0, reset: 0, slice: moveSlice, sprite: moveSprite };
     const val = merge(old.type, g.type, decode(old.type, getOld), decode(g.type, getNew), count);
     const out = newLeaves.map(zeroLeaf);
     encode(g.type, val, (i, x) => (out[i] = x));
@@ -513,7 +529,7 @@ export function transferState(from, to) {
       continue;
     }
     const n = Math.min(old.length, arr.length);
-    const count = { kept: 0, reset: 0, slice: moveSlice };
+    const count = { kept: 0, reset: 0, slice: moveSlice, sprite: moveSprite };
     const oldLeaves = leavesOf(old.type);
     const newLeaves = leavesOf(arr.type);
     if (sameType(old.type, arr.type) && !newLeaves.some((t) => t === 'str' || isFnTypeName(t)) && !holdsSliceDesc(arr.type)) {

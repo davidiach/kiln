@@ -308,6 +308,48 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .hover-tip.error b { display: block; font-weight: 600; }
 .hover-tip.error span { display: block; color: var(--muted); }
 .hover-tip.error .fx { margin-top: 3px; color: var(--ink); font-family: var(--mono); font-size: 12px; }
+/* sprite(`...`) literals: each pixel in its color */
+.hl .px { background: var(--px); padding: 2px 0 3px; color: #fff9; }
+.hl .px.dark { color: #0008; }
+.hl .px-none { color: var(--c); }
+
+/* the pixel editor, over the code for the literal the caret is in */
+.sprite-ed {
+  position: absolute;
+  right: 14px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: calc(100% - 28px);
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px #0002;
+  font: 12px var(--sans);
+  color: var(--ink);
+}
+.sprite-ed[hidden] { display: none; }
+.se-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.se-title { flex-shrink: 0; font-weight: 600; margin-right: auto; white-space: nowrap; }
+.se-head label { display: flex; align-items: center; gap: 3px; color: var(--muted); }
+.se-head input { width: 44px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--ink); font: 12px var(--mono); }
+.se-tool, .se-close { padding: 3px 8px; border: 1px solid var(--line); border-radius: 4px; background: none; color: var(--ink); font: inherit; cursor: pointer; }
+.se-tool[aria-pressed='true'] { background: var(--cobalt); border-color: var(--cobalt); color: var(--panel); }
+.se-close { position: absolute; top: 9px; right: 6px; padding: 0 6px; font-size: 16px; line-height: 20px; border: 0; color: var(--muted); }
+.se-head { padding-right: 24px; }
+.se-body { overflow: auto; max-height: 300px; align-self: center; }
+.se-grid { display: block; cursor: crosshair; touch-action: none; }
+.se-pal { display: flex; flex-wrap: wrap; gap: 3px; max-width: 272px; }
+.se-swatch { width: 20px; height: 20px; padding: 0; border: 1px solid color-mix(in srgb, var(--ink) 30%, transparent); border-radius: 3px; background: var(--sw); color: transparent; font: 10px var(--mono); cursor: pointer; }
+.se-swatch.none { background: repeating-conic-gradient(#d6d2c9 0 25%, #ebe8e1 0 50%) 0 0 / 10px 10px; color: var(--muted); }
+.se-swatch[aria-checked='true'] { outline: 2px solid var(--cobalt); outline-offset: 1px; }
+.se-foot { display: flex; align-items: center; gap: 10px; min-height: 16px; }
+.se-preview { background: #000; padding: 3px; border-radius: 3px; image-rendering: pixelated; }
+.se-at { color: var(--muted); font: 11px var(--mono); margin-left: auto; }
+.se-error { margin: 0; color: var(--err); max-width: 272px; }
+
 .hover-tip {
   position: absolute;
   z-index: 5;
