@@ -29,6 +29,7 @@ const EXAMPLES = [
   ['dodge', 'Stardust (a game, with sound)'],
   ['snake', 'Snake (generics)'],
   ['meadow', 'Meadow (sprites)'],
+  ['musicbox', 'Music box (tunes)'],
 ];
 
 const IMPORT = /^import\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"];?[ \t]*$/gm;

@@ -4,15 +4,18 @@
 // declaration and other uses marked (Ctrl/Cmd+click or F12 goes to the
 // declaration, F2 renames it everywhere), and a list of the names that can
 // go where you're typing (Ctrl+Space opens it). With the caret in a
-// sprite(`...`) literal, a pixel editor opens over the code (see spriteedit.js).
+// sprite(`...`) literal, a pixel editor opens over the code (see
+// spriteedit.js), and in a tune(`...`) literal a piano roll (tuneedit.js).
 
-import { highlightKiln, escapeHtml, findSprites } from './highlight.js';
+import { highlightKiln, escapeHtml, findSprites, findTunes } from './highlight.js';
 import { createSpriteEditor } from './spriteedit.js';
+import { createTuneEditor } from './tuneedit.js';
 import { PALETTE } from '../src/sprites.js';
+import { DEFAULT_BPM } from '../src/tunes.js';
 import { completions, signatureAt } from './complete.js';
 import { format, mapOffset } from '../src/format.js';
 
-export function createEditor(root, { onChange, onRun, onRename, onBreakpoints }) {
+export function createEditor(root, { onChange, onRun, onRename, onBreakpoints, sound }) {
   root.classList.add('editor');
   root.innerHTML = `
     <div class="gutter" aria-hidden="true"><div class="gutter-inner"></div></div>
@@ -38,25 +41,30 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
   let debugValues = null; // while stopped: where each variable is declared -> its value there
   const debugBar = root.querySelector('.debug-line');
   let lastValue = '';
-  // Sprites: the literals in the code, with their colors, and the one the pixel editor shows.
+  // Sprites and tunes: the literals in the code, with their colors or tempo,
+  // and the one the pixel editor or the piano roll shows.
   let sprites = [];
+  let tunes = [];
   let compiledSprites = null; // { list, source }: what the last compile found, for palettes given by name
-  let spriteShown = null; // where the call of the literal in the pixel editor starts
-  let spriteDismissed = null; // the literal whose editor was closed: not again until the caret leaves it
-  const spriteEd = createSpriteEditor(root.querySelector('.code'), {
-    onEdit(text) {
-      const s = sprites.find((x) => x.call === spriteShown);
-      if (!s) return;
-      ta.focus();
-      ta.setSelectionRange(s.start, s.end);
-      insert(text);
-    },
-    onClose() {
-      spriteDismissed = spriteShown;
-      spriteShown = null;
-      ta.focus();
-    },
-  });
+  let compiledTunes = null; // the same for tempos given by name
+  let litShown = null; // where the call of the literal in the open panel starts
+  let litDismissed = null; // the literal whose panel was closed: not again until the caret leaves it
+  const litEdit = (list) => (text) => {
+    const s = list().find((x) => x.call === litShown);
+    if (!s) return;
+    ta.focus();
+    ta.setSelectionRange(s.start, s.end);
+    insert(text);
+  };
+  const litClose = () => {
+    litDismissed = litShown;
+    litShown = null;
+    ta.focus();
+  };
+  const spriteEd = createSpriteEditor(root.querySelector('.code'), { onEdit: litEdit(() => sprites), onClose: litClose });
+  const tuneEd = createTuneEditor(root.querySelector('.code'), { onEdit: litEdit(() => tunes), onClose: litClose, sound });
+  const panels = [spriteEd, tuneEd];
+  const closePanels = () => panels.forEach((p) => p.open && p.hide());
 
   /** The colors of each sprite literal: written after it, the default ones, or (by name) from the last compile. */
   function findSpriteColors() {
@@ -70,19 +78,39 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
     return found;
   }
 
-  /** Open the pixel editor on the literal the caret is in, or close it when the caret leaves. */
-  function updateSpriteEditor() {
-    if (document.activeElement !== ta && !spriteEd.open) return;
-    if (spriteEd.busy) return;
+  /** The tempo of each tune literal: written after it, the default, or (by name) from the last compile. */
+  function findTuneTempos() {
+    const found = findTunes(ta.value);
+    const known = compiledTunes?.list ?? [];
+    found.forEach((t, i) => {
+      if (t.bpm === undefined) t.bpm = DEFAULT_BPM;
+      else if (t.bpm === null) {
+        if (compiledTunes?.source === ta.value) t.bpm = known.find((k) => k.start === t.start - 1)?.bpm ?? null;
+        else t.bpm = known.length === found.length ? known[i].bpm : null;
+      }
+    });
+    return found;
+  }
+
+  /** Open the pixel editor or piano roll on the literal the caret is in, or close it when the caret leaves. */
+  function updateLiteralEditor() {
+    if (document.activeElement !== ta && !panels.some((p) => p.open)) return;
+    if (panels.some((p) => p.busy)) return;
     const at = ta.selectionStart;
-    const s = ta.selectionStart === ta.selectionEnd ? sprites.find((x) => x.closed && at >= x.start && at <= x.end) : null;
-    if (spriteDismissed !== null && s?.call !== spriteDismissed) spriteDismissed = null;
-    if (!s || !s.palette || s.call === spriteDismissed) {
-      if (spriteEd.open && document.activeElement === ta) spriteEd.hide();
-      spriteShown = null;
+    const inside = (x) => x.closed && at >= x.start && at <= x.end;
+    const caret = ta.selectionStart === ta.selectionEnd;
+    const sp = caret ? sprites.find(inside) : null;
+    const tn = caret && !sp ? tunes.find(inside) : null;
+    const s = sp ?? tn;
+    const ed = sp ? spriteEd : tuneEd;
+    if (litDismissed !== null && s?.call !== litDismissed) litDismissed = null;
+    if (!s || (sp ? !sp.palette : tn.bpm == null) || s.call === litDismissed) {
+      if (document.activeElement === ta) closePanels();
+      litShown = null;
       return;
     }
-    if (spriteShown !== s.call) spriteEd.hide();
+    for (const p of panels) if (p !== ed && p.open) p.hide();
+    if (litShown !== s.call) ed.hide();
     metrics ??= measure();
     const line = ta.value.slice(0, s.call).split('\n').length;
     const top = metrics.padT + line * metrics.lineH - ta.scrollTop + 4;
@@ -91,12 +119,14 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
     const lines = ta.value.slice(lineStartOf(s.call), s.end + 2).split('\n');
     const right = metrics.padL + Math.max(...lines.map((l) => l.length)) * metrics.charW - ta.scrollLeft;
     const below = metrics.padT + (line + text.split('\n').length) * metrics.lineH - ta.scrollTop + 4;
-    spriteShown = spriteEd.show(text, s.palette, top, { below, right }) ? s.call : null;
+    const shown = sp ? spriteEd.show(text, sp.palette, top, { below, right }) : tuneEd.show(text, tn.bpm, top, { below, right, key: s.call });
+    litShown = shown ? s.call : null;
   }
 
   function render() {
     sprites = findSpriteColors();
-    code.innerHTML = highlightKiln(ta.value, linkMark ? [...marks, ...useMarks, linkMark] : [...marks, ...useMarks], sprites) + '\n';
+    tunes = findTuneTempos();
+    code.innerHTML = highlightKiln(ta.value, linkMark ? [...marks, ...useMarks, linkMark] : [...marks, ...useMarks], sprites, tunes) + '\n';
     const n = ta.value.split('\n').length;
     if (n !== lineCount || errorLines.size || gutter.querySelector('.bad')) {
       lineCount = n;
@@ -107,7 +137,7 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
     }
     paintStops();
     sync();
-    updateSpriteEditor();
+    updateLiteralEditor();
   }
 
   /** Mark the lines with breakpoints, and the one the program is stopped before. */
@@ -665,9 +695,9 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
     closeSignature();
     hideTip();
     sync();
-    if (spriteEd.open) updateSpriteEditor();
+    if (panels.some((p) => p.open)) updateLiteralEditor();
   });
-  document.addEventListener('selectionchange', () => document.activeElement === ta && updateSpriteEditor());
+  document.addEventListener('selectionchange', () => document.activeElement === ta && updateLiteralEditor());
 
   ta.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
@@ -698,12 +728,12 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
       closeSignature();
       return;
     }
-    if (e.key === 'Escape' && spriteEd.open) {
+    if (e.key === 'Escape' && panels.some((p) => p.open)) {
       e.preventDefault();
       e.stopPropagation();
-      spriteEd.hide();
-      spriteDismissed = spriteShown;
-      spriteShown = null;
+      closePanels();
+      litDismissed = litShown;
+      litShown = null;
       return;
     }
     if (e.key === ' ' && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
@@ -792,8 +822,8 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
     setValue(v) {
       ta.value = v;
       lastValue = v;
-      spriteEd.hide();
-      spriteShown = spriteDismissed = compiledSprites = null;
+      closePanels();
+      litShown = litDismissed = compiledSprites = compiledTunes = null;
       breakpoints = new Set();
       debugLine = null;
       ta.scrollTop = 0;
@@ -812,6 +842,12 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints })
       if (!list) return;
       compiledSprites = { list, source };
       if (sprites.some((s) => s.palette === null)) render();
+    },
+    /** And about the tune literals: [{ start, bpm }] in `source`. */
+    setTunes(list, source) {
+      if (!list) return;
+      compiledTunes = { list, source };
+      if (tunes.some((t) => t.bpm === null)) render();
     },
     /** heat: Map of line -> 0..1, or null to clear it. */
     setHeat(h) {

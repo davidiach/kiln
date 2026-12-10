@@ -336,8 +336,9 @@ function merge(od, nd, ov, bv, count) {
   }
   if (nd.struct) {
     if (!od.struct) return reset(nd, bv, count);
-    if (nd.struct === 'Sprite' && od.struct === 'Sprite' && count.sprite) {
-      const moved = count.sprite(ov);
+    const move = od.struct === nd.struct && count.data?.[nd.struct];
+    if (move) {
+      const moved = move(ov);
       if (moved === null) return reset(nd, bv, count);
       if (moved) {
         count.kept++;
@@ -468,6 +469,13 @@ export function transferState(from, to) {
     if (k < 0) return undefined;
     return b.sprites?.[k] ? [...b.sprites[k]] : null;
   };
+  // A tune likewise: the tune in the same place in the new list.
+  const moveTune = (v) => {
+    const k = (a.tunes ?? []).findIndex((s) => s.every((x, i) => x === v[i]));
+    if (k < 0) return undefined;
+    return b.tunes?.[k] ? [...b.tunes[k]] : null;
+  };
+  const data = { Sprite: moveSprite, Tune: moveTune };
   const note = (entry, count) => {
     if (entry.origin !== 'user') return;
     const list = count.reset === 0 ? report.kept : count.kept === 0 ? report.reset : report.partly;
@@ -510,7 +518,7 @@ export function transferState(from, to) {
       if (!e) return zeroLeaf(newLeaves[i]);
       return newLeaves[i] === 'str' ? newText(e.value) : e.value;
     };
-    const count = { kept: 0, reset: 0, slice: moveSlice, sprite: moveSprite };
+    const count = { kept: 0, reset: 0, slice: moveSlice, data };
     const val = merge(old.type, g.type, decode(old.type, getOld), decode(g.type, getNew), count);
     const out = newLeaves.map(zeroLeaf);
     encode(g.type, val, (i, x) => (out[i] = x));
@@ -529,10 +537,10 @@ export function transferState(from, to) {
       continue;
     }
     const n = Math.min(old.length, arr.length);
-    const count = { kept: 0, reset: 0, slice: moveSlice, sprite: moveSprite };
+    const count = { kept: 0, reset: 0, slice: moveSlice, data };
     const oldLeaves = leavesOf(old.type);
     const newLeaves = leavesOf(arr.type);
-    if (sameType(old.type, arr.type) && !newLeaves.some((t) => t === 'str' || isFnTypeName(t)) && !holdsSliceDesc(arr.type)) {
+    if (sameType(old.type, arr.type) && !newLeaves.some((t) => t === 'str' || isFnTypeName(t)) && !holdsPointer(arr.type)) {
       // Same element type: copy the bytes.
       new Uint8Array(newMem.buffer, arr.addr, n * arr.stride).set(new Uint8Array(oldMem.buffer, old.addr, n * old.stride));
       count.kept = 1;
@@ -690,14 +698,18 @@ export function profileLines(profile, counts, frames = 1) {
 
 const typeName = (d) => (typeof d === 'string' ? d : d.slice ? `[${typeName(d.slice)}]` : d.struct ?? d.enum);
 
-/** Whether a value of this type holds a slice, whose pointer has to move when it's copied to another program. */
-function holdsSliceDesc(d, seen = new Set()) {
+/**
+ * Whether a value of this type points into the program's memory, so it has
+ * to move when it's copied to another program: a slice, or a sprite or tune
+ * (where its data starts).
+ */
+function holdsPointer(d, seen = new Set()) {
   if (typeof d === 'string') return false;
-  if (d.slice) return true;
+  if (d.slice || d.struct === 'Sprite' || d.struct === 'Tune') return true;
   if (seen.has(d)) return false;
   seen.add(d);
   const fields = d.fields ?? d.variants.flatMap((v) => v[1]);
-  return fields.some(([, fd]) => holdsSliceDesc(fd, seen));
+  return fields.some(([, fd]) => holdsPointer(fd, seen));
 }
 
 /** A vector's 16 bytes as Kiln prints it: f32x4(1.0, 2.0, 3.0, 4.0). */

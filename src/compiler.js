@@ -62,7 +62,7 @@ export function compile(source, options = {}) {
       if (internal) throw new Error(`internal error in prelude: ${formatError(internal, PRELUDE, 'prelude.kiln')}`);
       const errors = [...ck.errors].sort((a, b) => a.span.start - b.span.start);
       for (const e of errors) settleFix(e, source);
-      return { ok: false, errors, hovers, names, sprites: ck.spriteLits, time: now() - t0 };
+      return { ok: false, errors, hovers, names, sprites: ck.spriteLits, tunes: ck.tuneLits, time: now() - t0 };
     }
     const out = generate(ck, { user: source, prelude: PRELUDE }, options);
     return {
@@ -71,6 +71,7 @@ export function compile(source, options = {}) {
       hovers,
       names,
       sprites: ck.spriteLits, // where the code has sprite(...) literals, for the playground's pixel editor
+      tunes: ck.tuneLits, // and tune(...) literals, for its piano roll
       entry: {
         main: !!ck.main,
         frame: !!ck.frame,

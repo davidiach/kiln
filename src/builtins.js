@@ -2,7 +2,7 @@
 //
 // INTRINSICS compile to inline WebAssembly instructions.
 // IMPORTS are provided by the host (browser or Node) at instantiation time.
-// SPECIAL builtins have custom type rules (variadic print, generic select, len, sprite).
+// SPECIAL builtins have custom type rules (variadic print, generic select, len, sprite, tune).
 
 const F = 'float';
 const I = 'int';
@@ -72,7 +72,7 @@ export const IMPORTS = {
   __break: { params: [I], ret: 'void' },
 };
 
-export const SPECIAL = new Set(['print', 'select', 'len', 'sprite']);
+export const SPECIAL = new Set(['print', 'select', 'len', 'sprite', 'tune']);
 
 // Pure builtins that may be evaluated at compile time.
 export const FOLDABLE = {

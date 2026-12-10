@@ -1,0 +1,121 @@
+// Music box: a song written in the code, with its notes falling onto a
+// keyboard as they're heard.
+//
+// Put the caret inside a tune to open the piano roll: click a cell to add a
+// note, drag right to hold it, click a note to take it away. The song changes
+// while it plays. Space stops it, and starts it again from the top.
+// (Browsers only play sound after you click on the page.)
+
+// Each line is a voice, each word a step (half a beat): a note, '.' for a
+// rest, '-' to hold the note before. '|' marks the bars.
+let VERSE = tune(`
+  square:   A4 C5 E5 C5 | F4 A4 C5 A4 | G4 C5 E5 D5 | B4 -  G4 -
+  triangle: A2 -  -  -  | F2 -  -  -  | C3 -  -  -  | G2 -  D3 -
+  noise:    G3 C8 G6 C8 | G3 C8 G6 C8 | G3 C8 G6 C8 | G3 C8 G6 G6
+`, 132);
+
+let BRIDGE = tune(`
+  square:   D5 -  F5 -  | E5 -  C5 -  | C5 A4 F4 A4 | B4 -  D5 B4
+  triangle: D3 -  -  -  | A2 -  -  -  | F2 -  -  -  | E2 -  E3 -
+  noise:    G3 .  G6 .  | G3 .  G6 .  | G3 .  G6 .  | G3 G6 G6 G6
+`, 132);
+
+const STEPS = 16;   // in each part
+const KEY_Y = 186;  // where the keyboard starts
+const FALL = 11;    // how far a note falls in a step
+const AHEAD = 16;   // steps shown above the keys
+const LOW = 36;     // C2, the lowest key
+const KEY_W = 11;   // a white key's width
+
+let WHITE_NOTES = [0, 2, 4, 5, 7, 9, 11];
+let WHITE_OF = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
+let IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
+let COLORS = [0xf08c2c, 0x3f8ae0];
+
+var playing = true;
+var start = 0.0;
+var space_was_down = false;
+
+// The song: the verse twice, the bridge, the verse again, over and over.
+fn part(n: int) -> Tune {
+  if n % 4 == 2 { return BRIDGE; }
+  return VERSE;
+}
+
+// The note sounding in a voice k steps into the song, or -1.
+fn note_in_song(voice: int, k: int) -> int {
+  return part(k / STEPS).note_at(voice, k % STEPS);
+}
+
+fn key_x(m: int) -> int {
+  let x = 6 + ((m - LOW) / 12 * 7 + WHITE_OF[m % 12]) * KEY_W;
+  if IS_BLACK[m % 12] { return x + KEY_W - 3; }
+  return x;
+}
+
+fn key_color(m: int, sounding0: int, sounding1: int, white: bool) -> int {
+  if m == sounding0 { return COLORS[0]; }
+  if m == sounding1 { return COLORS[1]; }
+  if white { return 0xf4f0e8; }
+  return 0x14121c;
+}
+
+fn frame(t: float) {
+  if key_down(KEY_SPACE) && !space_was_down {
+    playing = !playing;
+    start = t + 0.05;
+  }
+  space_was_down = key_down(KEY_SPACE);
+
+  // where the song is, in steps (it waits at the top while stopped)
+  var pos = 0.0;
+  if playing {
+    pos = max(t - start, 0.0) / VERSE.step;
+    let len = VERSE.seconds();
+    let k = max(floor((t - start) / len) as int, 0);
+    // this part, and the next one's first notes when they're due
+    part(k).play(start + k as float * len, 0.35);
+    part(k + 1).play(start + (k + 1) as float * len, 0.35);
+  }
+  let now_step = pos as int;
+  let frac = fract(pos);
+
+  clear(0x101020);
+  // the notes coming, falling as they near their keys
+  for v in 0..2 {
+    for a in 0..AHEAD {
+      let m = note_in_song(v, now_step + a);
+      if m < LOW || m >= LOW + 48 { continue; }
+      let bottom = KEY_Y - ((a as float - frac) * FALL as float) as int;
+      let top = bottom - FALL;
+      var w = KEY_W - 2;
+      if IS_BLACK[m % 12] { w = 6; }
+      rect(key_x(m), max(top, 14), w, min(bottom, KEY_Y) - max(top, 14), COLORS[v]);
+    }
+  }
+  // the keys, lit while their notes sound
+  let m0 = note_in_song(0, now_step);
+  let m1 = note_in_song(1, now_step);
+  rect(0, KEY_Y - 1, WIDTH, HEIGHT - KEY_Y + 1, 0x4a4458);
+  for i in 0..28 {
+    let m = LOW + i / 7 * 12 + WHITE_NOTES[i % 7];
+    rect(6 + i * KEY_W, KEY_Y, KEY_W - 1, 50, key_color(m, m0, m1, true));
+  }
+  for o in 0..4 {
+    for pc in 0..12 {
+      if !IS_BLACK[pc] { continue; }
+      let m = LOW + o * 12 + pc;
+      rect(key_x(m), KEY_Y, 6, 32, key_color(m, m0, m1, false));
+    }
+  }
+  // the drums: a light that flashes on each hit
+  if playing && note_in_song(2, now_step) >= 0 {
+    circle(300, 8, 4, blend(0xf4f0e8, 0x101020, frac));
+  }
+  text(6, 4, "MUSIC BOX", 0xf4f0e8);
+  if playing {
+    if now_step / STEPS % 4 == 2 { text(70, 4, "bridge", 0x9a94a6); } else { text(70, 4, "verse", 0x9a94a6); }
+  } else {
+    text(70, 4, "space: play", 0x9a94a6);
+  }
+}

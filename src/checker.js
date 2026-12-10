@@ -9,6 +9,7 @@
 
 import { CompileError, suggest } from './errors.js';
 import { PALETTE, parseSprite } from './sprites.js';
+import { DEFAULT_BPM, parseTune, stepSeconds, tuneNotes } from './tunes.js';
 import { INTRINSICS, IMPORTS, SPECIAL, FOLDABLE, nearest, isBuiltinName, signatureText } from './builtins.js';
 import {
   isStruct, isTuple, isEnum, isSlice, sliceOf, holdsSlice, isAggregate, isPlainEnum, holdsEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
@@ -111,6 +112,10 @@ class Checker {
     this.spriteAt = new Map(); // a sprite's size and colors -> where they start in spritePixels
     this.spriteLits = []; // the sprites written in the user's code: { start, end, w, h, palette }
     this.spriteList = []; // [w, h, at] of each sprite, in the order of spritePixels
+    this.tuneNotes = []; // the notes of every tune(...), 5 ints each (see tunes.js)
+    this.tuneAt = new Map(); // a tune's notes and tempo -> its index in tuneList
+    this.tuneLits = []; // the tunes written in the user's code: { start, end, steps, voices, bpm }
+    this.tuneList = []; // each tune's value: [steps, voices, at, count, step]
     this.structs = [];
     this.enums = [];
     this.impls = [];
@@ -267,6 +272,7 @@ class Checker {
     top.push({ name: 'len', kind: 'func', text: 'fn len(array, slice or str) -> int    (built in)', type: 'int', origin: 'builtin' });
     top.push({ name: 'select', kind: 'func', text: 'fn select(cond, a, b)    (built in)', origin: 'builtin' });
     top.push({ name: 'sprite', kind: 'func', text: 'fn sprite(pixels: str, palette: [int]) -> Sprite    (built in)', type: 'Sprite', origin: 'builtin' });
+    top.push({ name: 'tune', kind: 'func', text: 'fn tune(notes: str, bpm: float) -> Tune    (built in)', type: 'Tune', origin: 'builtin' });
 
     const members = {};
     const add = (key, m) => (members[key] ??= []).some((x) => x.name === m.name) || members[key].push(m);
@@ -278,6 +284,7 @@ class Checker {
         for (const v of S.variants) add(key, { name: v.name, kind: 'variant', text: `${S.name}.${this.variantShape(v)}`, type: key });
       }
       for (const m of S.methods.values()) {
+        if (m.methodName.startsWith('__')) continue; // the prelude's own helpers
         const text = quiet(() => this.fnText(m));
         if (text) add(key, { name: m.methodName, kind: 'method', text, type: m.ret === 'void' ? undefined : String(m.ret), self: !!m.selfMode });
       }
@@ -410,6 +417,12 @@ class Checker {
     if (atlas?.kind === 'array' && atlas.elem === 'int' && this.spritePixels.length) {
       atlas.init = this.spritePixels;
       atlas.size = this.spritePixels.length;
+    }
+    // and __tune_notes the notes of the tune(...) calls
+    const notes = this.top.get('__tune_notes');
+    if (notes?.kind === 'array' && notes.elem === 'int' && this.tuneNotes.length) {
+      notes.init = this.tuneNotes;
+      notes.size = this.tuneNotes.length;
     }
   }
 
@@ -2378,6 +2391,7 @@ class Checker {
       return sym.ret;
     }
     if (name === 'sprite') return this.spriteCall(e);
+    if (name === 'tune') return this.tuneCall(e);
     if (name === 'print' || name === 'select' || name === 'len') {
       const t = name === 'print' ? this.printCall(e) : name === 'select' ? this.selectCall(e) : this.lenCall(e);
       if (t !== 'error') {
@@ -2771,6 +2785,64 @@ class Checker {
     return Sp;
   }
 
+  /**
+   * tune(`notes`) or tune(`notes`, bpm): music, turned into a Tune while
+   * compiling (see tunes.js), so it's a constant like a sprite.
+   */
+  tuneCall(e) {
+    e.builtin = 'tune';
+    const Tu = this.top.get('Tune');
+    const sig = 'tune(notes: str, bpm: float) -> Tune';
+    this.hover(e.calleeSpan, () => `fn ${sig}    (built in)`, null, Tu);
+    if (e.args.length < 1 || e.args.length > 2) {
+      e.args.forEach((a) => this.expr(a));
+      this.err(`'tune' takes 1 or 2 arguments but ${e.args.length} ${e.args.length === 1 ? 'was' : 'were'} given`, e.span, 'tune(`C4 E4 G4 C5`), or at a tempo of your own: tune(`C4 E4 G4 C5`, 140)');
+      return 'error';
+    }
+    const [lit, tempo] = e.args;
+    const t = this.expr(lit);
+    let ok = t !== 'error';
+    if (ok && (t !== 'str' || typeof lit.constValue !== 'string')) {
+      this.err(t === 'str' ? "a tune's notes must be known while compiling" : `a tune's notes are written as a string, not ${article(t)}`, lit.span, 'write them in backticks, a voice per line, like tune(`C4 E4 G4 C5`)');
+      ok = false;
+    }
+    let bpm = DEFAULT_BPM;
+    if (tempo) {
+      const tt = this.expr(tempo);
+      const hint = 'the tempo is in beats a minute, like 120, and a step is half a beat';
+      if (tt === 'error') ok = false;
+      else if ((tt !== 'int' && tt !== 'float') || typeof tempo.constValue !== 'number') {
+        this.err(tt === 'int' || tt === 'float' ? "a tune's tempo must be known while compiling" : `a tune's tempo is a number of beats a minute, not ${article(tt)}`, tempo.span, hint);
+        ok = false;
+      } else if (!(tempo.constValue >= 20 && tempo.constValue <= 960)) {
+        this.err(`a tune's tempo is 20 to 960 beats a minute, not ${tempo.constValue}`, tempo.span, hint);
+        ok = false;
+      } else bpm = tempo.constValue;
+    }
+    if (!ok || !Tu) return 'error';
+    const text = lit.constValue;
+    const p = parseTune(text);
+    if (p.error) {
+      this.err(p.error, lit.kind === 'Str' && lit.raw ? spanIn(lit.span, text, p.offset, p.length) : lit.span, p.hint);
+      return 'error';
+    }
+    const notes = tuneNotes(p.voices);
+    const step = stepSeconds(bpm);
+    const key = `${p.steps}:${p.voices.length}:${step}:${notes.join(';')}`;
+    let id = this.tuneAt.get(key);
+    if (id === undefined) {
+      id = this.tuneList.length;
+      this.tuneAt.set(key, id);
+      this.tuneList.push([p.steps, p.voices.length, this.tuneNotes.length, notes.length, step]);
+      this.tuneNotes.push(...notes.flat());
+    }
+    if (this.origin === 'user' && lit.kind === 'Str' && !this.tuneLits.some((s) => s.start === lit.span.start)) {
+      this.tuneLits.push({ start: lit.span.start, end: lit.span.end, steps: p.steps, voices: p.voices.length, bpm });
+    }
+    e.constValue = [...this.tuneList[id]];
+    return Tu;
+  }
+
   /** A sprite's own palette: a list of colors, or a 'let' array of them. */
   spritePalette(pal) {
     const hint = 'a palette is a list of up to 16 colors, like [0x000000, 0xffffff], or the name of a let array of them';
@@ -2941,7 +3013,7 @@ class Checker {
         return;
       }
       case 'Call': {
-        if (e.builtin === 'sprite') return; // spriteCall made it
+        if (e.builtin === 'sprite' || e.builtin === 'tune') return; // spriteCall or tuneCall made it
         if (e.ctor) {
           const vals = e.args.map((a) => a.constValue);
           if (vals.some((v) => v === undefined)) return;

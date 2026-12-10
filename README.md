@@ -58,9 +58,9 @@ offline, from `file://`. There's nothing to install: the project has zero depend
 
 ### The guided tour
 
-New to Kiln? Press **Tour** in the playground (or open `#tour`). Sixteen short lessons cover printing, types,
+New to Kiln? Press **Tour** in the playground (or open `#tour`). Seventeen short lessons cover printing, types,
 drawing, loops, animation, input, functions, arrays, slices, structs, enums, functions as values, generics, sprites,
-sound, and finally the WebAssembly your code turns into.
+sound, tunes, and finally the WebAssembly your code turns into.
 Each lesson explains one idea, gives you a starter program and sets one small task.
 
 ![A lesson in the guided tour, checked off after drawing a house](docs/img/tour.jpg)
@@ -188,6 +188,20 @@ its color. Put the caret inside one and a pixel editor opens beside it: paint wi
 right, fill an area, flip it, or change its size, and the code changes as you go, a stroke at a time (so **Ctrl+Z**
 takes a stroke back). The running program picks up the new pixels like any other edit, without starting again: in
 the Meadow example, the fox changes while it walks. **Esc** closes the pixel editor until the caret leaves the sprite.
+
+### Compose tunes in the code
+
+A tune is music written in the program (see [Tunes](#tunes)), and the editor colors each note by its pitch, so the
+same note looks the same wherever it is. Put the caret inside one and a piano roll opens beside it, a tab for each
+voice:
+
+- **Writing:** click a cell to put a note there, drag right to hold it longer or up and down to change its pitch, and
+  click a note to take it away (or right-click it). You hear each note as you place it.
+- **Shaping:** change a voice's wave, add or remove voices, change the number of steps, and show more octaves.
+- **Listening:** **Play** loops the tune on its own, from the text as it is, with a playhead.
+
+Each stroke is one edit, so **Ctrl+Z** takes it back, and the running program hears it at once: in the Music box
+example, the song changes as it plays, notes falling onto a keyboard.
 
 ### Record a GIF
 
@@ -378,7 +392,7 @@ fn main() {
 ```
 
 - **Types:** `int` (i32), `float` (f64), `bool`, `str` (in `"quotes"`, or in `` `backticks` `` as written, over
-  several lines if need be), structs, enums, SIMD vectors, [sprites](#sprites), fixed-size global arrays of any of
+  several lines if need be), structs, enums, SIMD vectors, [sprites](#sprites), [tunes](#tunes), fixed-size global arrays of any of
   those except `str`, [slices](#slices) of those arrays, and [functions](#function-values) like `fn(float) -> float`.
 - **No silent conversions.** `int + float` is an error that suggests `as float`. One concession for
   comfort: integer *literals* (and untyped integer constants) adapt to float context, so `x * 2` works when `x` is a float.
@@ -1103,6 +1117,47 @@ fn frame(t: float) {
 The [meadow](examples/meadow.kiln) example has a fox with two frames of walking, butterflies with two of flapping,
 flowers and clouds, all written this way.
 
+### Tunes
+
+`tune(...)` turns music written in the code into a `Tune`, while compiling. Each line is a voice, and the voices play
+together. Each word is a step of half a beat:
+
+- **a note:** `C4` is middle C, `C#4` or `Db4` the black key above it, `A4` 440 Hz;
+- **a rest:** `.`;
+- **a hold:** `-` holds the note before one more step.
+
+`|` marks a bar and is skipped. A line can start with the wave its voice plays: `square:` (the default), `triangle:`,
+`saw:`, `sine:` or `noise:`, where a note is how bright the noise is (`G3` thumps, `C8` hisses). The second argument
+is the tempo in beats a minute (120 if left out), so 8 steps make a bar of 4/4.
+
+```rust
+let VERSE = tune(`
+  square:   A4 C5 E5 C5 | F4 A4 C5 A4 | G4 C5 E5 D5 | B4 -  G4 -
+  triangle: A2 -  -  -  | F2 -  -  -  | C3 -  -  -  | G2 -  D3 -
+  noise:    G3 C8 G6 C8 | G3 C8 G6 C8 | G3 C8 G6 C8 | G3 C8 G6 G6
+`, 132);
+let WIN = tune(`C5 E5 G5 C6 -  -`, 240);
+
+var won_at = -1.0;
+
+fn frame(t: float) {
+  VERSE.loop(0.0, 0.35);            // over and over from time 0, at volume 0.35
+  if won_at >= 0.0 { WIN.play(won_at, 0.5); }   // once, from when you won
+  let s = VERSE.step_at(0.0, t);    // the step playing now: 0 to 15
+  let m = VERSE.note_at(1, s);      // the MIDI note voice 1 sounds there (held ones too), or -1
+}
+```
+
+- **A tune plays a frame at a time.** Call `loop` or `play` every frame while it should be heard: each frame starts
+  the notes due before the next frame, with `sound_at`. So the music stops when the calls do, it pauses with the
+  program, and a live edit to the tune is heard at once. Parts follow each other without a gap: play this part and
+  the next one's first notes, as the [music box](examples/musicbox.kiln) does with a verse and a bridge.
+- **A tune is a constant**, like a sprite: `Tune(steps, voices, at, count, step)`, where its notes start in an array
+  holding the notes of every tune, how many there are, and how many seconds a step lasts. `VERSE.seconds()` is its
+  length.
+- **Mistakes point at the word:** `'Q2' isn't a note`, `the note 'E' needs an octave`, or `voice 2 of this tune is 14
+  steps long, but voice 1 is 16`.
+
 ### Sound
 
 ```rust
@@ -1211,6 +1266,7 @@ source ──lex──▶ tokens ──parse──▶ AST ──check──▶ t
 | [`src/wasm.js`](src/wasm.js) | LEB128, section encoding, the opcode table |
 | [`src/prelude.js`](src/prelude.js) | The standard library, in Kiln |
 | [`src/sprites.js`](src/sprites.js) | Sprite literals: the default palette, reading the rows, and writing them back for the pixel editor |
+| [`src/tunes.js`](src/tunes.js) | Tune literals: note names, reading the voices, and writing them back for the piano roll |
 | [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version, saves |
 | [`src/debug.js`](src/debug.js) | Running a frame up to a stop and reading the variables there, for the debugger (the exported player leaves it out) |
 | [`src/sound.js`](src/sound.js), [`src/synth.js`](src/synth.js) | The sound spec, and an offline synth with a WAV encoder |
@@ -1302,6 +1358,13 @@ A few details I enjoyed:
   the ones after it, so the state manifest lists every sprite's `[w, h, at]`, and a global that held the third sprite
   of the old version holds the third of the new one. The pixel editor parses and writes the literal with the same
   code as the compiler ([`src/sprites.js`](src/sprites.js)).
+- **Tunes are scheduled the way a game is drawn: a frame at a time.** The notes of every tune go into one `let`
+  array, five ints a note (step, length, MIDI note, wave, voice), sorted by step. Three prelude globals hold this
+  frame's stretch of the clock: from where the last frame's stopped to 0.1 s past now. Every `play` or `loop` in the
+  frame starts the notes of its tune that fall in that stretch, so a tune played twice in a row, or two at once,
+  needs nothing remembered per tune. A frame that comes after a gap starts from now rather than playing what it
+  missed, and the stretch travels with the program's state through live edits and rewinding. Programs without tunes
+  don't get any of this: like the sprite helpers, it's dead code they never call.
 - **Watching a global needs no new build.** The worker reads the exported globals that hold the watched ones before
   and after each live frame, so watching costs a frame a few reads. When a frame changed one, stepping through it
   compares them again at every step, call and return, and stops at the first step after a change, naming the global,
@@ -1412,7 +1475,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 432 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger, breakpoints and watched globals, sprites, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 445 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger, breakpoints and watched globals, sprites, tunes, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -1435,7 +1498,8 @@ formatter keeps your line breaks: it doesn't wrap long lines or join short ones.
 to the breakpoint), or change a local. Only globals can be watched, not arrays or the lanes of a vector, and a frame
 pauses the program only if it leaves a watched global changed: one that changes it and puts it back runs on. Sprites
 can't be rotated or given another palette while the program runs (`draw_color` is the one recoloring), and the pixel
-editor waits for a sprite whose palette is a name until the code compiles.
+editor waits for a sprite whose palette is a name until the code compiles. A tune's voices share one volume, its notes
+can't slide or have their own loudness, and a step is always half a beat (write twice the tempo for sixteenths).
 
 ## License
 

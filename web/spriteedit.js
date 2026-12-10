@@ -7,6 +7,12 @@ import { parseSprite, spriteText, DIGITS, MAX_SPRITE } from '../src/sprites.js';
 
 const hex6 = (c) => `#${(c & 0xffffff).toString(16).padStart(6, '0')}`;
 
+/** Whether an element is drawn on a dark background (the page's theme can differ from the system's). */
+export function isDark(el) {
+  const m = /(\d+), (\d+), (\d+)/.exec(getComputedStyle(el).backgroundColor);
+  return m ? 0.299 * m[1] + 0.587 * m[2] + 0.114 * m[3] < 128 : matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
 /**
  * host: the element to put the panel in (positioned). onEdit(text) replaces
  * the literal's text; onClose() is called when the panel is dismissed.
@@ -61,7 +67,7 @@ export function createSpriteEditor(host, { onEdit, onClose }) {
     grid.style.height = `${h * cell}px`;
     const g = grid.getContext('2d');
     g.setTransform(r, 0, 0, r, 0, 0);
-    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    const dark = isDark(el);
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const v = rows[y][x];

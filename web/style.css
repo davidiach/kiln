@@ -312,6 +312,11 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .hl .px { background: var(--px); padding: 2px 0 3px; color: #fff9; }
 .hl .px.dark { color: #0008; }
 .hl .px-none { color: var(--c); }
+/* a tune's notes: a hue for each of the 12, held ones fainter */
+.hl .tn { color: light-dark(hsl(var(--h) 70% 36%), hsl(var(--h) 85% 72%)); font-weight: 600; }
+.hl .tn.hold { font-weight: 400; opacity: 0.6; }
+.hl .tn-rest { color: var(--c); }
+.hl .tn-wave { color: var(--t); }
 
 /* the pixel editor, over the code for the literal the caret is in */
 .sprite-ed {
@@ -349,6 +354,16 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .se-preview { background: #000; padding: 3px; border-radius: 3px; image-rendering: pixelated; }
 .se-at { color: var(--muted); font: 11px var(--mono); margin-left: auto; }
 .se-error { margin: 0; color: var(--err); max-width: 272px; }
+.tune-ed .se-body { max-width: min(560px, 100%); align-self: stretch; }
+.te-voices { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.te-tabs { display: flex; flex-wrap: wrap; gap: 3px; margin-right: auto; }
+.te-tab { padding: 2px 7px 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: none; color: var(--muted); font: 11px var(--mono); cursor: pointer; }
+.te-tab::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 2px; background: hsl(var(--h) 80% 55%); }
+.te-tab[aria-checked='true'] { color: var(--ink); border-color: hsl(var(--h) 70% 50%); box-shadow: inset 0 -2px hsl(var(--h) 80% 55%); }
+.te-wave { padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--ink); font: 12px var(--sans); }
+.te-grid { display: block; cursor: crosshair; touch-action: none; }
+.tune-ed .se-head input { width: 52px; }
+.tune-ed .se-tool:disabled { opacity: 0.4; cursor: default; }
 
 .hover-tip {
   position: absolute;

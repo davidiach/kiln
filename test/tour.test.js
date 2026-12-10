@@ -21,12 +21,14 @@ async function passes(lesson, code, { seconds = 8, tabsSeen = new Set() } = {}) 
   let sounds = 0;
   let frameSounds = 0;
   let maxSounds = 0;
+  const notes = new Set(); // as the runner records them
   const inst = await instantiate(r, {
     input,
     print: (l) => output.push(l),
-    sound: () => {
+    sound: (e) => {
       sounds++;
       frameSounds++;
+      if (e.wave !== 4) notes.add(Math.round(69 + 12 * Math.log2(e.freq / 440)));
     },
   });
   inst.main();
@@ -45,6 +47,7 @@ async function passes(lesson, code, { seconds = 8, tabsSeen = new Set() } = {}) 
         elapsed: f / 60,
         sounds,
         maxSounds,
+        notes,
         tabsSeen,
         memo,
       };
@@ -92,6 +95,7 @@ const ALTERNATIVES = {
       '  if pos.x > 310.0 { vel.x = -abs(vel.x); }\n  if pos.x < 10.0 { vel.x = abs(vel.x); }\n  clear(0x101820);',
     ),
   ],
+  tunes: [LESSONS.find((l) => l.id === 'tunes').code.replace('C5 D5 .  C5', 'C5 D5 E5 -')],
   slices: [
     LESSONS.find((l) => l.id === 'slices').code.replace('  chart(scores, 20, 0x4da6ff);\n', '  chart(scores, 20, 0x4da6ff);\n  chart(scores[4..=7], 180, 0xffa500);\n'),
     LESSONS.find((l) => l.id === 'slices').code.replace('  chart(scores, 20, 0x4da6ff);\n', '  chart(scores[..4], 20, 0x4da6ff);\n  chart(scores[len(scores) - 4..len(scores)], 180, 0xff8800);\n'),

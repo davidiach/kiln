@@ -659,6 +659,50 @@ fn frame(t: float) {
     check: (c) => c.maxSounds >= 2,
   },
   {
+    id: 'tunes',
+    title: 'Tunes',
+    body: `<p><code>tune(\`...\`, 120)</code> is music written in the code, at 120 beats a minute. Each line is a voice, and each word a step of half a beat: a note like <code>C4</code> (middle C), <code>F#3</code> or <code>Bb4</code>, <code>.</code> for a rest, or <code>-</code> to hold the note before. A line can start with the wave it plays, like <code>triangle:</code>.</p>
+<p><code>SONG.loop(start, volume)</code> plays it over and over from time <code>start</code>. Call it every frame: each frame starts the notes due before the next one, so an edit is heard at once. <code>SONG.step_at(start, t)</code> says which step is playing, to move things in time with it.</p>
+<p>Click the screen first: browsers only play sound after a click.</p>`,
+    task: `The melody rests on its seventh step. Put an <code>E5</code> there: type it in place of the <code>.</code>, or put the caret inside the tune and click that cell in the piano roll that opens.`,
+    code: `let SONG = tune(\`
+  square:   C5 G4 E4 G4 | C5 D5 .  C5
+  triangle: C3 -  G2 -  | A2 -  G2 -
+\`, 120);
+
+fn frame(t: float) {
+  SONG.loop(0.0, 0.4);
+  clear(0x141428);
+  // a light on the step that's playing
+  let s = SONG.step_at(0.0, t);
+  for i in 0..SONG.steps {
+    circle(41 + i * 34, 110, 6, 0x2a2a48);
+  }
+  circle(41 + s * 34, 110, 10, 0xf08c2c);
+  text(100, 170, "CLICK TO HEAR IT", 0xffffff);
+}
+`,
+    solution: `let SONG = tune(\`
+  square:   C5 G4 E4 G4 | C5 D5 E5 C5
+  triangle: C3 -  G2 -  | A2 -  G2 -
+\`, 120);
+
+fn frame(t: float) {
+  SONG.loop(0.0, 0.4);
+  clear(0x141428);
+  // a light on the step that's playing
+  let s = SONG.step_at(0.0, t);
+  for i in 0..SONG.steps {
+    circle(41 + i * 34, 110, 6, 0x2a2a48);
+  }
+  circle(41 + s * 34, 110, 10, 0xf08c2c);
+  text(100, 170, "CLICK TO HEAR IT", 0xffffff);
+}
+`,
+    // an E5 has been played
+    check: (c) => c.notes?.has(76),
+  },
+  {
     id: 'wasm',
     title: 'Under the hood',
     body: `<p>Everything you wrote was compiled to real WebAssembly, in this page, as you typed. The <b>WebAssembly</b> tab shows the instructions your code became, with your source lines as comments. <b>Bytes</b> shows the binary itself, colored by section.</p>`,
@@ -677,5 +721,5 @@ fn frame(t: float) {
   },
 ];
 
-export const FINISHED = `<p>That's the whole tour. You can now draw, animate, take input, organize code with functions, arrays and structs, and make sound.</p>
+export const FINISHED = `<p>That's the whole tour. You can now draw, animate, take input, organize code with functions, arrays and structs, and make sound and music.</p>
 <p>Next, open the examples in the menu: the ray marcher and the voxel landscape show what this little language can do, the step sequencer is fun to play with, and Stardust is a complete game. Everything you change is saved in this browser.</p>`;

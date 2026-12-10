@@ -1,5 +1,7 @@
 // Syntax highlighting for Kiln source and WAT listings, producing HTML.
 
+import { tuneWords } from '../src/tunes.js';
+
 const KEYWORDS = new Set(['fn', 'let', 'var', 'const', 'if', 'else', 'while', 'for', 'in', 'break', 'continue', 'return', 'true', 'false', 'as', 'export', 'struct', 'enum', 'impl', 'match', 'self']);
 const TYPES = new Set(['int', 'float', 'bool', 'str', 'f32x4', 'i32x4', 'boolx4', 'f64x2', 'boolx2']);
 
@@ -26,6 +28,27 @@ export function findSprites(src) {
       if (colors.length && colors.every((x) => /^(0x[0-9a-f_]+|\d[\d_]*)$/i.test(x))) sprite.palette = colors.map((x) => Number(x.replaceAll('_', '')) | 0);
     } else if (/^\s*,/.test(src.slice(b))) sprite.palette = null; // named: only the compiler knows
     out.push(sprite);
+  }
+  return out;
+}
+
+/**
+ * The tune(`...`) literals in Kiln source, like findSprites: where each one's
+ * text is, whether it's closed, and its tempo if a number is written after
+ * it (null if something else is, undefined if nothing is).
+ */
+export function findTunes(src) {
+  const out = [];
+  const toks = kilnTokens(src).filter(([, , cls]) => cls !== '' && cls !== 'c');
+  for (let k = 2; k < toks.length; k++) {
+    const [a, b, cls] = toks[k];
+    if (cls !== 's' || src[a] !== '`' || src.slice(toks[k - 1][0], toks[k - 1][1]) !== '(' || src.slice(toks[k - 2][0], toks[k - 2][1]) !== 'tune') continue;
+    const closed = b - a >= 2 && src[b - 1] === '`';
+    const tune = { start: a + 1, end: closed ? b - 1 : b, closed, call: toks[k - 2][0] };
+    const m = /^\s*,\s*(\d[\d_]*(?:\.\d[\d_]*)?)\s*\)/.exec(src.slice(b));
+    if (m) tune.bpm = Number(m[1].replaceAll('_', ''));
+    else if (/^\s*,/.test(src.slice(b))) tune.bpm = null;
+    out.push(tune);
   }
   return out;
 }
@@ -63,7 +86,7 @@ function kilnTokens(src) {
  * classes: "err" (a compile error's wavy underline) unless a third element
  * names others, like [start, end, 'use def'].
  */
-export function highlightKiln(src, marks = [], sprites = []) {
+export function highlightKiln(src, marks = [], sprites = [], tunes = []) {
   const bounds = new Set();
   for (const [a, b] of marks) {
     bounds.add(a);
@@ -74,7 +97,27 @@ export function highlightKiln(src, marks = [], sprites = []) {
   // a sprite's pixels in their colors: [start, end, 'px dark', '--px:#f08c2c']
   const runs = [];
   const pixels = new Map(sprites.filter((s) => s.palette).map((s) => [s.start - 1, s]));
+  // and a tune's notes in a hue for each of the 12 (a held note in its note's)
+  const music = new Map(tunes.map((t) => [t.start - 1, t]));
   for (const run of kilnTokens(src)) {
+    const tn = music.get(run[0]);
+    if (tn) {
+      runs.push([run[0], tn.start, 's']);
+      let at = tn.start;
+      let hue = null;
+      for (const w of tuneWords(src.slice(tn.start, tn.end))) {
+        const a = tn.start + w.start;
+        if (a > at) runs.push([at, a, 's']);
+        if (w.kind === 'note') hue = (w.midi % 12) * 30;
+        else if (w.kind === 'rest' || w.kind === 'wave') hue = null;
+        const style = (w.kind === 'note' || w.kind === 'hold') && hue !== null ? `--h:${hue}` : undefined;
+        const cls = { note: 'tn', hold: hue === null ? 's' : 'tn hold', rest: 'tn-rest', bar: 'p', wave: 'tn-wave' }[w.kind] ?? 's';
+        runs.push([a, tn.start + w.end, cls, style]);
+        at = tn.start + w.end;
+      }
+      if (at < run[1]) runs.push([at, run[1], 's']);
+      continue;
+    }
     const sp = pixels.get(run[0]);
     if (!sp) {
       runs.push(run);

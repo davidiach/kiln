@@ -83,7 +83,7 @@ export class Runner {
   start(compiled, { resetTime = true } = {}) {
     this.kill();
     this.audio?.reset();
-    this.stats = { startedAt: performance.now(), sounds: 0, maxSounds: 0 };
+    this.stats = { startedAt: performance.now(), sounds: 0, maxSounds: 0, notes: new Set() };
     if (resetTime) this.t0 = performance.now();
     this.unpause();
     this.program = this.programOf(compiled);
@@ -253,6 +253,8 @@ export class Runner {
     if (msg.sounds?.length) {
       this.stats.sounds += msg.sounds.length;
       this.stats.maxSounds = Math.max(this.stats.maxSounds, msg.sounds.length);
+      // the notes heard (as MIDI numbers), for the tour's checks
+      for (const s of msg.sounds) if (s.wave !== 4) this.stats.notes.add(Math.round(69 + 12 * Math.log2(s.freq / 440)));
       this.audio?.play(msg.sounds, msg.t);
     }
     if (msg.audio) this.audio?.stream(msg.audio, msg.t);

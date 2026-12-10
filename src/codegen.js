@@ -589,8 +589,9 @@ class Generator {
     // A function value is a position in the table: the functions there, in
     // order, with their types, say which function each position means.
     const functions = this.table.map((f) => [f.name, fnTypeName(f.params.map((p) => String(p.type)), String(f.ret))]);
-    // sprites: each sprite(...)'s [w, h, at], so a live edit can keep a global pointing at the same one
-    return { globals, arrays, vectors: vectors.length, strings: [...this.strings], functions, sprites: this.ck.spriteList, dataEnd: this.dataEnd };
+    // sprites: each sprite(...)'s [w, h, at], so a live edit can keep a global pointing at the same one;
+    // tunes: each tune(...)'s value, for the same reason
+    return { globals, arrays, vectors: vectors.length, strings: [...this.strings], functions, sprites: this.ck.spriteList, tunes: this.ck.tuneList, dataEnd: this.dataEnd };
   }
 
   generateBodies() {

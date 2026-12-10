@@ -358,4 +358,89 @@ impl Sprite {
     return __sprite_pixels[self.at + j * self.w + i];
   }
 }
+
+// ---- tunes: music written in the code with tune(\`...\`)
+
+// The notes of every tune in the program, 5 ints a note: the step it starts
+// on, how many steps it lasts, its MIDI note, its wave and its voice, in the
+// order they start. The compiler fills it in.
+let __tune_notes = [0];
+
+// The stretch of the program's clock that tunes start notes in during this
+// frame: from where the last frame's stopped to a moment from now.
+var __tune_now = -1.0;
+var __tune_from = 0.0;
+var __tune_to = 0.0;
+
+// steps long, in voices that play together. Its notes are the count of them
+// starting at __tune_notes[at], and a step lasts step seconds.
+struct Tune { steps: int, voices: int, at: int, count: int, step: float }
+
+impl Tune {
+  // Play it once, starting at time start. Call it every frame while it should
+  // be heard: each frame starts the notes due before the next one, so the
+  // music stops when the calls do, and an edit to the tune is heard at once.
+  fn play(self, start: float, volume: float) {
+    self.__play(start, volume, false);
+  }
+
+  // Play it over and over from time start. Call it every frame too.
+  fn loop(self, start: float, volume: float) {
+    self.__play(start, volume, true);
+  }
+
+  // Start its notes that fall in this frame's stretch of time.
+  fn __play(self, start: float, volume: float, again: bool) {
+    let t = now();
+    if t != __tune_now {
+      // a new frame carries on where the last one stopped, unless that has
+      // passed (frames without music) or is ahead (the clock went back)
+      if __tune_to >= t && __tune_to <= t + 0.1 { __tune_from = __tune_to; } else { __tune_from = t; }
+      __tune_to = t + 0.1;
+      __tune_now = t;
+    }
+    let from = max(__tune_from, start);
+    let to = __tune_to;
+    if from >= to { return; }
+    let length = self.steps as float * self.step;
+    var k = 0;
+    if again { k = max(floor((from - start) / length) as int, 0); }
+    while start + k as float * length < to && (again || k == 0) {
+      let base = start + k as float * length;
+      for n in 0..self.count {
+        let i = self.at + n * 5;
+        let at = base + __tune_notes[i] as float * self.step;
+        if at >= to { break; }
+        if at >= from {
+          let f = note(__tune_notes[i + 2]);
+          sound_at(at, __tune_notes[i + 3], f, f, __tune_notes[i + 1] as float * self.step, volume);
+        }
+      }
+      k += 1;
+    }
+  }
+
+  // How long it lasts, in seconds.
+  fn seconds(self) -> float {
+    return self.steps as float * self.step;
+  }
+
+  // The step it's on at time t, playing over and over since start (-1
+  // before start). Move things in time with the music with it.
+  fn step_at(self, start: float, t: float) -> int {
+    if t < start { return -1; }
+    return ((t - start) / self.step) as int % self.steps;
+  }
+
+  // The MIDI note sounding in a voice (0 is the first) at a step, held ones
+  // too, or -1 for none.
+  fn note_at(self, voice: int, step: int) -> int {
+    for n in 0..self.count {
+      let i = self.at + n * 5;
+      if __tune_notes[i] > step { break; }
+      if __tune_notes[i + 4] == voice && step < __tune_notes[i] + __tune_notes[i + 1] { return __tune_notes[i + 2]; }
+    }
+    return -1;
+  }
+}
 `;

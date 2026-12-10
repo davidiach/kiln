@@ -61,6 +61,8 @@ const editor = createEditor($('#editor'), {
     clearTimeout(breaksTimer);
     breaksTimer = setTimeout(rebuildBreaks, 150);
   },
+  // the piano roll plays notes on the page's audio
+  sound: { now: () => audio.clock(), play: (events) => audio.notes(events) },
 });
 const audio = new AudioEngine({ muted: store.get('kiln.muted') === '1', onChange: showSound });
 const runner = new Runner({
@@ -194,6 +196,7 @@ function doCompile({ profile = activeTab === 'profile' } = {}) {
   editor.setHovers(r.hovers, src);
   editor.setNames(r.names, r.hovers, src);
   editor.setSprites(r.sprites, src);
+  editor.setTunes(r.tunes, src);
   runtimeError = null;
   if (r.ok) {
     lastGood = r;
@@ -1218,6 +1221,7 @@ function tourContext() {
     elapsed: runner.elapsed(),
     sounds: runner.stats?.sounds ?? 0,
     maxSounds: runner.stats?.maxSounds ?? 0,
+    notes: runner.stats?.notes ?? new Set(),
   };
 }
 
