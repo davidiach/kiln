@@ -45,8 +45,8 @@ fn frame(t: float) {
   for y in 0..H {
     for x in 0..W {
       let n = alive(x - 1, y - 1) + alive(x, y - 1) + alive(x + 1, y - 1)
-            + alive(x - 1, y)                       + alive(x + 1, y)
-            + alive(x - 1, y + 1) + alive(x, y + 1) + alive(x + 1, y + 1);
+        + alive(x - 1, y) + alive(x + 1, y)
+        + alive(x - 1, y + 1) + alive(x, y + 1) + alive(x + 1, y + 1);
       let i = y * W + x;
       next[i] = n == 3 || (n == 2 && cells[i]);
     }

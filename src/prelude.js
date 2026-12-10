@@ -286,4 +286,226 @@ fn fbm(x: float, y: float, octaves: int) -> float {
   }
   return sum;
 }
+
+// ---- sprites: pixel art written in the code with sprite(\`...\`)
+
+// The colors of every sprite in the program, one int per pixel (-1 for
+// none). The compiler fills it in.
+let __sprite_pixels = [-1];
+
+// w by h pixels, whose colors start at __sprite_pixels[at].
+struct Sprite { w: int, h: int, at: int }
+
+impl Sprite {
+  // Draw it with its top-left corner at (x, y).
+  fn draw(self, x: int, y: int) {
+    for j in max(-y, 0)..min(self.h, HEIGHT - y) {
+      let from = self.at + j * self.w;
+      let to = (y + j) * WIDTH + x;
+      for i in max(-x, 0)..min(self.w, WIDTH - x) {
+        let c = __sprite_pixels[from + i];
+        if c >= 0 { screen[to + i] = c; }
+      }
+    }
+  }
+
+  // Mirrored left to right: the same character facing the other way.
+  fn draw_flipped(self, x: int, y: int) {
+    for j in max(-y, 0)..min(self.h, HEIGHT - y) {
+      let from = self.at + j * self.w + self.w - 1;
+      let to = (y + j) * WIDTH + x;
+      for i in max(-x, 0)..min(self.w, WIDTH - x) {
+        let c = __sprite_pixels[from - i];
+        if c >= 0 { screen[to + i] = c; }
+      }
+    }
+  }
+
+  // Each pixel drawn as a size by size square.
+  fn draw_scaled(self, x: int, y: int, size: int) {
+    for j in 0..self.h {
+      for i in 0..self.w {
+        let c = __sprite_pixels[self.at + j * self.w + i];
+        if c >= 0 { rect(x + i * size, y + j * size, size, size, c); }
+      }
+    }
+  }
+
+  // Scaled, and mirrored left to right.
+  fn draw_scaled_flipped(self, x: int, y: int, size: int) {
+    for j in 0..self.h {
+      for i in 0..self.w {
+        let c = __sprite_pixels[self.at + j * self.w + self.w - 1 - i];
+        if c >= 0 { rect(x + i * size, y + j * size, size, size, c); }
+      }
+    }
+  }
+
+  // Its shape in one color: a flash when something is hit, or a shadow.
+  fn draw_color(self, x: int, y: int, color: int) {
+    for j in max(-y, 0)..min(self.h, HEIGHT - y) {
+      let from = self.at + j * self.w;
+      let to = (y + j) * WIDTH + x;
+      for i in max(-x, 0)..min(self.w, WIDTH - x) {
+        if __sprite_pixels[from + i] >= 0 { screen[to + i] = color; }
+      }
+    }
+  }
+
+  // The color of its pixel (i, j), or -1 where it has none (or outside it).
+  fn pixel(self, i: int, j: int) -> int {
+    if i < 0 || i >= self.w || j < 0 || j >= self.h { return -1; }
+    return __sprite_pixels[self.at + j * self.w + i];
+  }
+}
+
+// ---- tunes: music written in the code with tune(\`...\`)
+
+// The notes of every tune in the program, 5 ints a note: the step it starts
+// on, how many steps it lasts, its MIDI note, its wave and its voice, in the
+// order they start. The compiler fills it in.
+let __tune_notes = [0];
+
+// The stretch of the program's clock that tunes start notes in during this
+// frame: from where the last frame's stopped to a moment from now.
+var __tune_now = -1.0;
+var __tune_from = 0.0;
+var __tune_to = 0.0;
+
+// steps long, in voices that play together. Its notes are the count of them
+// starting at __tune_notes[at], and a step lasts step seconds.
+struct Tune { steps: int, voices: int, at: int, count: int, step: float }
+
+impl Tune {
+  // Play it once, starting at time start. Call it every frame while it should
+  // be heard: each frame starts the notes due before the next one, so the
+  // music stops when the calls do, and an edit to the tune is heard at once.
+  fn play(self, start: float, volume: float) {
+    self.__play(start, volume, false);
+  }
+
+  // Play it over and over from time start. Call it every frame too.
+  fn loop(self, start: float, volume: float) {
+    self.__play(start, volume, true);
+  }
+
+  // Start its notes that fall in this frame's stretch of time.
+  fn __play(self, start: float, volume: float, again: bool) {
+    let t = now();
+    if t != __tune_now {
+      // a new frame carries on where the last one stopped, unless that has
+      // passed (frames without music) or is ahead (the clock went back)
+      if __tune_to >= t && __tune_to <= t + 0.1 { __tune_from = __tune_to; } else { __tune_from = t; }
+      __tune_to = t + 0.1;
+      __tune_now = t;
+    }
+    let from = max(__tune_from, start);
+    let to = __tune_to;
+    if from >= to { return; }
+    let length = self.steps as float * self.step;
+    var k = 0;
+    if again { k = max(floor((from - start) / length) as int, 0); }
+    while start + k as float * length < to && (again || k == 0) {
+      let base = start + k as float * length;
+      for n in 0..self.count {
+        let i = self.at + n * 5;
+        let at = base + __tune_notes[i] as float * self.step;
+        if at >= to { break; }
+        if at >= from {
+          let f = note(__tune_notes[i + 2]);
+          sound_at(at, __tune_notes[i + 3], f, f, __tune_notes[i + 1] as float * self.step, volume);
+        }
+      }
+      k += 1;
+    }
+  }
+
+  // How long it lasts, in seconds.
+  fn seconds(self) -> float {
+    return self.steps as float * self.step;
+  }
+
+  // The step it's on at time t, playing over and over since start (-1
+  // before start). Move things in time with the music with it.
+  fn step_at(self, start: float, t: float) -> int {
+    if t < start { return -1; }
+    return ((t - start) / self.step) as int % self.steps;
+  }
+
+  // The MIDI note sounding in a voice (0 is the first) at a step, held ones
+  // too, or -1 for none.
+  fn note_at(self, voice: int, step: int) -> int {
+    for n in 0..self.count {
+      let i = self.at + n * 5;
+      if __tune_notes[i] > step { break; }
+      if __tune_notes[i + 4] == voice && step < __tune_notes[i] + __tune_notes[i + 1] { return __tune_notes[i + 2]; }
+    }
+    return -1;
+  }
+}
+
+// ---- tilemaps: levels drawn in the code with tilemap(\`...\`, tiles)
+
+// The cells of every map in the program, one int per cell: its tile (0 is
+// the first), or -1 for none. The program can change them, and __map_start
+// keeps them as the code has them. The compiler fills both in.
+var __map_cells = [-1];
+let __map_start = [-1];
+
+// The tiles of every map, one list after another.
+let __map_tiles = [Sprite(0, 0, 0)];
+
+// w by h cells, each tw by th pixels. Its cells start at __map_cells[at], and
+// its tile_count tiles at __map_tiles[first_tile].
+struct Tilemap { w: int, h: int, tw: int, th: int, at: int, first_tile: int, tile_count: int }
+
+impl Tilemap {
+  // Draw it with its top-left corner at (x, y). Only the cells on the screen
+  // are drawn, so a map can be much bigger than the screen and scroll.
+  fn draw(self, x: int, y: int) {
+    for j in max(-y / self.th, 0)..min(self.h, (HEIGHT - y + self.th - 1) / self.th) {
+      for i in max(-x / self.tw, 0)..min(self.w, (WIDTH - x + self.tw - 1) / self.tw) {
+        let v = __map_cells[self.at + j * self.w + i];
+        if v >= 0 && v < self.tile_count {
+          __map_tiles[self.first_tile + v].draw(x + i * self.tw, y + j * self.th);
+        }
+      }
+    }
+  }
+
+  // The tile in cell (i, j), or -1 where it's empty (or outside the map).
+  fn tile(self, i: int, j: int) -> int {
+    if i < 0 || i >= self.w || j < 0 || j >= self.h { return -1; }
+    return __map_cells[self.at + j * self.w + i];
+  }
+
+  // Put tile v in cell (i, j), or -1 to empty it. Outside the map, nothing happens.
+  fn set(self, i: int, j: int, v: int) {
+    if i < 0 || i >= self.w || j < 0 || j >= self.h { return; }
+    __map_cells[self.at + j * self.w + i] = v;
+  }
+
+  // The tile under the point (x, y), counted in pixels from the map's
+  // top-left corner: what's under a player, say.
+  fn tile_at(self, x: int, y: int) -> int {
+    if x < 0 || y < 0 { return -1; }
+    return self.tile(x / self.tw, y / self.th);
+  }
+
+  // How many cells hold tile v (-1 counts the empty ones).
+  fn count(self, v: int) -> int {
+    var n = 0;
+    for k in self.at..self.at + self.w * self.h {
+      if __map_cells[k] == v { n += 1; }
+    }
+    return n;
+  }
+
+  // Put every cell back as the code has it: start the level again.
+  fn reset(self) {
+    for k in self.at..self.at + self.w * self.h {
+      __map_cells[k] = __map_start[k];
+    }
+  }
+}
 `;

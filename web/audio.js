@@ -146,6 +146,25 @@ export class AudioEngine {
     this.streamed += samples.length;
   }
 
+  /**
+   * The audio clock, for the page's own notes (the piano roll's), or null
+   * while there's no sound. Call it from a click or key handler the first
+   * time, so the browser lets audio start.
+   */
+  clock() {
+    this.unlock();
+    return this.state === 'on' ? this.ctx.currentTime : null;
+  }
+
+  /** Play the page's own notes: events whose `at` is on clock(). */
+  notes(events) {
+    if (this.state !== 'on') return;
+    for (const ev of events) {
+      if (this.voices >= MAX_VOICES) break;
+      this.voice(ev, Math.max(ev.at, this.ctx.currentTime), this.master);
+    }
+  }
+
   /** A short two-note chime for the UI (a finished lesson). */
   chime() {
     if (this.state !== 'on') return;

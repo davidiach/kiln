@@ -1,0 +1,259 @@
+// SNAKE, built on generics. One Ring<T> type holds the snake's body (a
+// Ring<Cell>) and the turns you have typed ahead (a Ring<Dir>), and
+// Option<T> says whether there is food on the board and whether you have
+// a best score yet. The compiler makes a copy of each for the types used.
+// Until you press an arrow key the snake steers itself, toward the food.
+// Arrow keys steer; SPACE starts again.
+
+struct Cell { x: int, y: int }
+enum Dir { Up, Down, Left, Right }
+
+// None comes first, so a variable that starts at zero starts as None.
+enum Option<T> { None, Some(T) }
+
+impl<T> Option<T> {
+  fn unwrap_or(self, fallback: T) -> T {
+    return match self { Some(x) => x, None => fallback };
+  }
+}
+
+// A ring buffer over an array: items go in at either end and come out at
+// either end, without moving the others.
+struct Ring<T> { items: [T], start: int, n: int }
+
+impl<T> Ring<T> {
+  fn over(items: [T]) -> Ring<T> { return Ring(items, 0, 0); }
+  fn count(self) -> int { return self.n; }
+  fn full(self) -> bool { return self.n == len(self.items); }
+  // the i-th item, counting from the front
+  fn at(self, i: int) -> T { return self.items[(self.start + i) % len(self.items)]; }
+  fn push_front(var self, x: T) {
+    if self.full() { return; }
+    self.start = (self.start + len(self.items) - 1) % len(self.items);
+    self.items[self.start] = x;
+    self.n += 1;
+  }
+  fn push_back(var self, x: T) {
+    if self.full() { return; }
+    self.items[(self.start + self.n) % len(self.items)] = x;
+    self.n += 1;
+  }
+  fn pop_front(var self) -> Option<T> {
+    if self.n == 0 { return Option.None; }
+    let x = self.at(0);
+    self.start = (self.start + 1) % len(self.items);
+    self.n -= 1;
+    return Option.Some(x);
+  }
+  fn pop_back(var self) -> Option<T> {
+    if self.n == 0 { return Option.None; }
+    self.n -= 1;
+    return Option.Some(self.at(self.n));
+  }
+}
+
+// Where x is in the ring, if it is there: for a ring of any type == compares.
+fn find<T>(r: Ring<T>, x: T) -> Option<int> {
+  for i in 0..r.count() {
+    if r.at(i) == x { return Option.Some(i); }
+  }
+  return Option.None;
+}
+
+const COLS = 32;
+const ROWS = 22;
+const SIZE = 10;
+const TOP = 20;
+
+var body_cells: [Cell; COLS * ROWS];
+var body: Ring<Cell>;
+var turn_list: [Dir; 3];
+var turns: Ring<Dir>;
+var heading: Dir;
+var food: Option<Cell>;
+var best: Option<int>;
+var score = 0;
+var alive = true;
+var autopilot = true;
+var clock = 0.0;
+var last_t = 0.0;
+var died_at = 0.0;
+var was_down: [bool; 5];
+
+fn restart() {
+  body = Ring.over(body_cells);
+  for i in 0..4 { body.push_front(Cell(6 + i, ROWS / 2)); }
+  turns = Ring.over(turn_list);
+  heading = Dir.Right;
+  food = Option.None;
+  score = 0;
+  alive = true;
+  place_food();
+}
+
+fn main() {
+  restart();
+}
+
+// how far one step in direction d moves, as (dx, dy)
+fn delta(d: Dir) -> (int, int) {
+  return match d {
+    Up => (0, -1),
+    Down => (0, 1),
+    Left => (-1, 0),
+    Right => (1, 0),
+  };
+}
+
+fn dir_of(k: int) -> Dir {
+  return match k { 0 => Dir.Up, 1 => Dir.Down, 2 => Dir.Left, _ => Dir.Right };
+}
+
+fn ahead(d: Dir) -> Cell {
+  let head = body.at(0);
+  let (dx, dy) = delta(d);
+  return Cell(head.x + dx, head.y + dy);
+}
+
+// would moving into c end the game?
+fn blocked(c: Cell, growing: bool) -> bool {
+  if c.x < 0 || c.x >= COLS || c.y < 0 || c.y >= ROWS { return true; }
+  let Some(i) = find(body, c) else { return false; };
+  // the tail moves out of the way this step, unless the snake grows
+  return i < body.count() - 1 || growing;
+}
+
+// the autopilot: the safe direction that gets closest to the food, if any
+fn choose() -> Option<Dir> {
+  let goal = food.unwrap_or(body.at(0));
+  var pick: Option<Dir>;
+  var closest = COLS + ROWS;
+  for k in 0..4 {
+    let c = ahead(dir_of(k));
+    let dist = abs(goal.x - c.x) + abs(goal.y - c.y);
+    if dist < closest && !blocked(c, food == Option.Some(c)) {
+      pick = Option.Some(dir_of(k));
+      closest = dist;
+    }
+  }
+  return pick;
+}
+
+fn place_food() {
+  for tries in 0..200 {
+    let c = Cell((rand() * COLS as float) as int, (rand() * ROWS as float) as int);
+    if let None = find(body, c) {
+      food = Option.Some(c);
+      return;
+    }
+  }
+}
+
+fn step(t: float) {
+  if autopilot {
+    heading = choose().unwrap_or(heading);
+  } else {
+    // take the next turn typed ahead, skipping any that would go back into the neck
+    while let Some(d) = turns.pop_front() {
+      let (ax, ay) = delta(d);
+      let (bx, by) = delta(heading);
+      if ax + bx != 0 || ay + by != 0 {
+        heading = d;
+        break;
+      }
+    }
+  }
+  let next = ahead(heading);
+  let eating = food == Option.Some(next);
+  if blocked(next, eating) {
+    alive = false;
+    died_at = t;
+    if !autopilot { best = Option.Some(max(score, best.unwrap_or(0))); }
+    sound(WAVE_NOISE, 300.0, 40.0, 0.5, autopilot ? 0.1 : 0.4);
+    return;
+  }
+  if eating {
+    score += 1;
+    sound(WAVE_SQUARE, 520.0, 1040.0, 0.08, autopilot ? 0.06 : 0.25);
+    place_food();
+  } else {
+    body.pop_back();
+  }
+  body.push_front(next);
+}
+
+// true on the frame a key goes down
+fn pressed(i: int, down: bool) -> bool {
+  let fresh = down && !was_down[i];
+  was_down[i] = down;
+  return fresh;
+}
+
+// queue a turn, unless the snake will already be going that way
+fn turn(d: Dir) {
+  if autopilot {
+    // the first arrow key hands over the controls, with a new snake
+    autopilot = false;
+    restart();
+  }
+  let last = turns.count() > 0 ? turns.at(turns.count() - 1) : heading;
+  if d != last { turns.push_back(d); }
+}
+
+fn read_keys() {
+  if pressed(0, key_down(KEY_UP)) { turn(Dir.Up); }
+  if pressed(1, key_down(KEY_DOWN)) { turn(Dir.Down); }
+  if pressed(2, key_down(KEY_LEFT)) { turn(Dir.Left); }
+  if pressed(3, key_down(KEY_RIGHT)) { turn(Dir.Right); }
+  if pressed(4, key_down(KEY_SPACE)) && !alive { restart(); }
+}
+
+fn draw() {
+  clear(0x0b1a10);
+  for y in 0..ROWS {
+    for x in 0..COLS {
+      if (x + y) % 2 == 0 { rect(x * SIZE, TOP + y * SIZE, SIZE, SIZE, 0x0e2114); }
+    }
+  }
+  rect(0, 0, WIDTH, TOP, 0x14301c);
+  text(6, 7, "SCORE", 0x9fe870);
+  number(42, 7, score, 0xffffff);
+  if autopilot {
+    text(122, 7, "AUTOPILOT: PRESS AN ARROW", 0x5f9a50);
+  }
+  if let Some(b) = best {
+    text(264, 7, "BEST", 0x9fe870);
+    number(294, 7, b, 0xffffff);
+  }
+  if let Some(c) = food { circle(c.x * SIZE + 5, TOP + c.y * SIZE + 5, 3, 0xff5a4a); }
+  let n = body.count();
+  for i in 0..n {
+    let c = body.at(i);
+    let color = blend(0xb8f088, 0x2f7a3a, i as float / max(n - 1, 1) as float);
+    rect(c.x * SIZE + 1, TOP + c.y * SIZE + 1, SIZE - 2, SIZE - 2, color);
+  }
+  if !alive && !autopilot {
+    let w = text_width("GAME OVER") * 2;
+    text_big((WIDTH - w) / 2, 100, "GAME OVER", 2, 0xffffff);
+    let s = "SPACE TO PLAY AGAIN";
+    text((WIDTH - text_width(s)) / 2, 130, s, 0x9fe870);
+  }
+}
+
+fn frame(t: float) {
+  let dt = clamp(t - last_t, 0.0, 0.05);
+  last_t = t;
+  read_keys();
+  if alive {
+    // a step every 0.14 s at first, getting faster as the snake grows
+    let period = max(0.06, 0.14 - score as float * 0.004);
+    clock += dt;
+    while clock >= period && alive {
+      clock -= period;
+      step(t);
+    }
+  } else if autopilot && t - died_at > 1.0 {
+    restart();
+  }
+  draw();
+}

@@ -1,0 +1,157 @@
+// MEADOW: a fox, some butterflies, and pixel art written in the code.
+// Left and right walk, up jumps: catch the butterflies. Left alone, the fox
+// wanders by itself.
+//
+// Each sprite(`...`) below is a picture: 0-9 and a-f are colors, . is see-
+// through. In the playground, put the caret inside one and a pixel editor
+// opens: paint, and the fox changes while it runs.
+
+let FOX_STAND = sprite(`
+  ...........6..6.
+  ..........66.66.
+  ..........666666
+  .33.......666066
+  3366......666660
+  .366666666666633
+  ..666666666663..
+  ..66666666666...
+  ..6.6......6.6..
+  ..4.4......4.4..
+`);
+let FOX_STEP = sprite(`
+  ...........6..6.
+  ..........66.66.
+  ..........666666
+  .33.......666066
+  3366......666660
+  .366666666666633
+  ..666666666663..
+  ..66666666666...
+  .6...6....6...6.
+  .4...4....4...4.
+`);
+let BUTTERFLY_UP = sprite(`
+  e.....e
+  ee.0.ee
+  eee0eee
+  .e.0.e.
+`);
+let BUTTERFLY_DOWN = sprite(`
+  .......
+  ...0...
+  eee0eee
+  ee.0.ee
+`);
+let FLOWER = sprite(`
+  .7.
+  737
+  .7.
+  .9.
+  99.
+  .9.
+`);
+let CLOUD = sprite(`
+  .....3333.......
+  ...33333333.33..
+  .33333333333333.
+  3333333333333333
+`);
+
+const GROUND = 200;
+const BIG = 2; // the fox is drawn twice its size
+
+struct Butterfly { x: float, y: float, phase: float, caught: float }
+
+var fox_x = 60.0;
+var fox_y = 0.0; // above the ground
+var fox_vy = 0.0;
+var facing_left = false;
+var walked = 0.0;
+var idle = 0.0;
+var caught = 0;
+var flies: [Butterfly; 4];
+var last_t = 0.0;
+
+fn new_fly(i: int) -> Butterfly {
+  return Butterfly(40.0 + 70.0 * i as float + rand() * 30.0, 140.0 + rand() * 35.0, rand() * 6.0, 0.0);
+}
+
+fn main() {
+  for i in 0..4 { flies[i] = new_fly(i); }
+}
+
+fn frame(t: float) {
+  let dt = clamp(t - last_t, 0.0, 0.05);
+  last_t = t;
+
+  // walking: the arrows, or, after a while with no keys, wandering
+  var dir = 0.0;
+  if key_down(KEY_LEFT) { dir = -1.0; }
+  if key_down(KEY_RIGHT) { dir = 1.0; }
+  var jump = key_down(KEY_UP) || key_down(KEY_SPACE);
+  if dir != 0.0 || jump { idle = 0.0; } else { idle += dt; }
+  if idle > 2.0 {
+    dir = sin(t * 0.4) > 0.0 ? 1.0 : -1.0;
+    jump = fract(t * 0.35) < 0.02;
+  }
+  fox_x = clamp(fox_x + dir * 70.0 * dt, 0.0, (WIDTH - FOX_STAND.w * BIG) as float);
+  if dir != 0.0 {
+    facing_left = dir < 0.0;
+    walked += dt;
+  }
+  if jump && fox_y == 0.0 { fox_vy = 180.0; }
+  fox_vy -= 400.0 * dt;
+  fox_y = max(fox_y + fox_vy * dt, 0.0);
+  if fox_y == 0.0 { fox_vy = 0.0; }
+
+  // sky, hills and grass
+  for y in 0..GROUND {
+    rect(0, y, WIDTH, 1, blend(0x7cc4f0, 0xd8f0f8, y as float / GROUND as float));
+  }
+  for i in 0..3 {
+    let x = (fract(t * 0.01 * (i + 1) as float + i as float * 0.37) * 400.0) as int - 60;
+    CLOUD.draw_scaled(x, 20 + i * 30, 2);
+  }
+  for x in 0..WIDTH {
+    let h = 18.0 + 10.0 * sin(x as float * 0.02) + 6.0 * sin(x as float * 0.05 + 1.0);
+    rect(x, GROUND - h as int, 1, h as int, 0x58b450);
+  }
+  rect(0, GROUND, WIDTH, HEIGHT - GROUND, 0x3c8a3c);
+  for i in 0..14 {
+    FLOWER.draw(10 + i * 23 + hash(i) % 9, GROUND - 4 + hash(i + 7) % 6);
+  }
+
+  // the butterflies: caught ones fly off and come back elsewhere
+  let fx = fox_x as int;
+  let fy = GROUND - FOX_STAND.h * BIG - fox_y as int;
+  for i in 0..4 {
+    var b = flies[i];
+    b.phase += dt * 5.0;
+    if b.caught > 0.0 {
+      b.caught += dt;
+      b.y -= 90.0 * dt;
+      if b.caught > 2.0 { b = new_fly(i); }
+    } else {
+      b.x += sin(b.phase * 0.3 + i as float) * 30.0 * dt;
+      b.y += cos(b.phase * 0.5) * 20.0 * dt;
+      let bx = b.x as int;
+      let by = b.y as int;
+      if bx + 3 >= fx && bx + 3 < fx + FOX_STAND.w * BIG && by + 2 >= fy && by + 2 < fy + FOX_STAND.h * BIG {
+        b.caught = 0.01;
+        caught += 1;
+        sound(WAVE_TRIANGLE, 660.0, 1320.0, 0.12, 0.3);
+      }
+    }
+    let wings = fract(b.phase) < 0.5 ? BUTTERFLY_UP : BUTTERFLY_DOWN;
+    if b.caught > 0.0 { wings.draw_color(b.x as int, b.y as int, 0xffffff); } else { wings.draw(b.x as int, b.y as int); }
+    flies[i] = b;
+  }
+
+  // the fox: two frames while walking, facing the way it goes, and a shadow
+  rect(fx + 6, GROUND - 1, FOX_STAND.w * BIG - 12, 2, 0x2e6e2e);
+  let pose = dir != 0.0 && fox_y == 0.0 && fract(walked * 4.0) < 0.5 ? FOX_STEP : FOX_STAND;
+  if facing_left { pose.draw_scaled_flipped(fx, fy, BIG); } else { pose.draw_scaled(fx, fy, BIG); }
+
+  text(8, 8, "BUTTERFLIES", 0x1d3c78);
+  number(56, 8, caught, 0x1d3c78);
+}

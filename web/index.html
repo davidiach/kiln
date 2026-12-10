@@ -26,6 +26,8 @@
     <select id="example" title="Load an example"></select>
     <button id="run" class="primary" title="Run from the start (Ctrl+Enter)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg>Run</button>
     <button id="stop" title="Stop the program"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg>Stop</button>
+    <button id="format" title="Lay out the code the standard way (Shift+Alt+F)">Format</button>
+    <button id="export" title="Download this program as a standalone web page">Export</button>
     <button id="share" title="Copy a link to this code">Share</button>
   </div>
 </header>
@@ -36,6 +38,7 @@
     <div class="pane-head">
       <span id="filename">hello.kiln</span>
       <label class="live"><input type="checkbox" id="live" checked> Live</label>
+      <label class="live keep" title="Live edits keep the program's variables and arrays, so it carries on where it was. Run always starts over."><input type="checkbox" id="keep" checked> Keep state</label>
       <button id="revert" class="link" hidden>Revert to original</button>
     </div>
     <div id="editor"></div>
@@ -47,19 +50,46 @@
       <canvas id="screen" width="320" height="240" tabindex="0" aria-label="Program output. Click to focus for keyboard input."></canvas>
       <button id="fullscreen" class="ghost" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg></button>
     </div>
+    <div id="pad" class="pad" hidden></div>
     <div class="status">
       <span id="runstate" class="runstate">idle</span>
+      <span id="swapnote" class="swapnote" role="status"></span>
       <span id="stats" class="stats"></span>
-      <button id="sound" class="sound-btn" aria-pressed="false" title="Sound"></button>
+      <span class="screen-tools">
+        <button id="pause" class="tool-btn" aria-pressed="false" disabled></button>
+        <button id="record" class="rec-btn" aria-pressed="false"></button>
+        <button id="sound" class="sound-btn" aria-pressed="false" title="Sound"></button>
+      </span>
+    </div>
+    <div class="timeline" id="timeline" hidden>
+      <button id="step-back" class="tl-step" title="One frame back" aria-label="One frame back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12 3v10L5 8z"/><rect x="3" y="3" width="2" height="10"/></svg></button>
+      <input type="range" id="scrub" min="0" max="0" step="1" value="0" aria-label="Frame to show">
+      <button id="step-fwd" class="tl-step" title="One frame forward" aria-label="One frame forward"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3v10l7-5z"/><rect x="11" y="3" width="2" height="10"/></svg></button>
+      <span id="tl-label" class="tl-label" aria-live="polite"></span>
+      <button id="dbg-start" class="tl-debug" aria-label="Step through" title="Step through this frame line by line (F11)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v7M4.5 6 8 9.5 11.5 6"/><circle cx="8" cy="13" r="1.6"/></svg><span class="label">Step through</span></button>
+    </div>
+    <div class="debugbar" id="debugbar" hidden>
+      <button id="dbg-back-continue" class="tl-step" title="Back to the previous breakpoint, or to the start of the frame (Shift+F8)" aria-label="Back to the previous breakpoint"><svg viewBox="0 0 16 16" aria-hidden="true"><rect class="fill" x="3" y="3" width="2" height="10"/><path class="fill" d="M13 3v10L6 8z"/></svg></button>
+      <button id="dbg-back" class="tl-step" title="Step back: the line before, in this function or its caller (Shift+F10)" aria-label="Step back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 9a5.5 5.5 0 0 0-10.6-2M2.5 3v4h4"/><circle class="fill" cx="8" cy="13" r="1.6"/></svg></button>
+      <button id="dbg-continue" class="tl-step" title="Continue to the next breakpoint, or to the end of the frame (F8)" aria-label="Continue"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="fill" d="M3 3v10l7-5z"/><rect class="fill" x="11" y="3" width="2" height="10"/></svg></button>
+      <button id="dbg-over" class="tl-step" title="Step over: the next line in this function (F10)" aria-label="Step over"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9a5.5 5.5 0 0 1 10.6-2M13.5 3v4h-4"/><circle class="fill" cx="8" cy="13" r="1.6"/></svg></button>
+      <button id="dbg-into" class="tl-step" title="Step into: the next line, inside a call if there is one (F11)" aria-label="Step into"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v7M4.5 6 8 9.5 11.5 6"/><circle class="fill" cx="8" cy="13" r="1.6"/></svg></button>
+      <button id="dbg-out" class="tl-step" title="Step out: back to the line that called this function (Shift+F11)" aria-label="Step out"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V3M4.5 6.5 8 3l3.5 3.5"/><circle class="fill" cx="8" cy="13" r="1.6"/></svg></button>
+      <button id="dbg-stop" class="tl-step" title="Stop stepping and show the whole frame (Esc)" aria-label="Stop stepping"><svg viewBox="0 0 16 16" aria-hidden="true"><rect class="fill" x="4" y="4" width="8" height="8" rx="1"/></svg></button>
+      <span id="dbg-label" class="tl-label" aria-live="polite"></span>
     </div>
     <div class="tabs" role="tablist">
       <button role="tab" data-tab="console" aria-selected="true">Console</button>
+      <button role="tab" data-tab="state" aria-selected="false">State</button>
+      <button role="tab" data-tab="profile" aria-selected="false">Profile</button>
       <button role="tab" data-tab="wat" aria-selected="false">WebAssembly</button>
       <button role="tab" data-tab="bytes" aria-selected="false">Bytes</button>
       <button role="tab" data-tab="ref" aria-selected="false">Reference</button>
     </div>
     <div class="tab-body">
       <div id="tab-console" class="tab console" role="tabpanel"></div>
+      <div id="tab-state" class="tab state" role="tabpanel" hidden><div class="debug-vars" hidden><p class="debug-where"></p><ol class="debug-stack"></ol><table class="vars locals"><tbody></tbody></table><h3 class="globals-head">Globals</h3></div><p class="state-note"></p><table class="vars"><tbody></tbody></table><p class="state-error" role="alert"></p></div>
+      <div id="tab-profile" class="tab profile" role="tabpanel" hidden><p class="prof-note"></p><p class="prof-fns"></p><table class="prof"><tbody></tbody></table></div>
       <div id="tab-wat" class="tab" role="tabpanel" hidden><pre class="wat"></pre></div>
       <div id="tab-bytes" class="tab" role="tabpanel" hidden><div class="legend"></div><pre class="hex"></pre></div>
       <div id="tab-ref" class="tab ref" role="tabpanel" hidden>
@@ -72,7 +102,7 @@ const N = 64;         // compile-time constant
 var grid: [int; N * N];   // arrays live at top level
 let pal = [0xff0000, 0x00ff00];
 let s = "text";       // strings: len(s), s[i] gives a byte</pre>
-        <p>Types: <code>int</code> (32-bit), <code>float</code> (64-bit), <code>bool</code>, <code>str</code>, and your own structs. Nothing converts silently: write <code>x as float</code>. Integer literals do adapt to floats, so <code>x * 2</code> works.</p>
+        <p>Types: <code>int</code> (32-bit), <code>float</code> (64-bit), <code>bool</code>, <code>str</code>, and your own structs and enums. Nothing converts silently: write <code>x as float</code>. Integer literals do adapt to floats, so <code>x * 2</code> works.</p>
         <h3>Structs</h3>
         <pre>struct Vec2 { x: float, y: float }
 struct Ball { pos: Vec2, vel: Vec2, color: int }
@@ -106,6 +136,98 @@ balls[0].vel.y -= 1.0;</pre>
 }
 z = z * z + c;   // + falls back to component-wise</pre>
         <p>Define <code>+ - * / % == != &lt; &lt;= &gt; &gt;=</code> in an <code>impl</code>, and unary <code>-</code> with just <code>self</code>. Overloads are picked by operand type, and the struct can be on either side. <code>!=</code> comes from <code>==</code>, and <code>&gt; &lt;= &gt;=</code> from <code>&lt;</code>. Anything you don't define keeps the built-in behavior, and compound assignment like <code>z *= w</code> uses your operator. Small operators and methods are inlined, so they cost about the same as writing the math out.</p>
+        <h3>Enums and match</h3>
+        <pre>enum Dir { Up, Down, Left, Right }
+enum Shape { Circle(center: Vec2, radius: float), Rect(min: Vec2, max: Vec2), Empty }
+
+var s = Shape.Circle(Vec2(0.0, 0.0), 2.0);   // a variant with fields
+if dir == Dir.Up { }                         // == and != compare variant and fields
+
+let area = match s {                         // a match gives a value...
+  Circle(_, r) =&gt; PI * r * r,                // _ skips a field
+  Rect(a, b) =&gt; (b.x - a.x) * (b.y - a.y),
+  Empty =&gt; 0.0,
+};
+match key {                                  // ...or runs statements
+  0 =&gt; reset();
+  1..=9 =&gt; pick(key);                        // ranges: 1..=9, 0..10
+  KEY_UP | KEY_DOWN =&gt; { move(key); }        // alternatives, constants
+  n if n &lt; 0 =&gt; return;                      // a name binds the value; if adds a guard
+  _ =&gt; {}                                    // anything else
+}
+match cmd {                                  // patterns inside fields
+  Move(Up | Down, 0) =&gt; {}
+  Move(d, n @ 1..=3) =&gt; step(d, n);          // name @ pattern
+  Wait(10..) | Stop =&gt; rest();               // open ranges: ..=-1, 10..
+  _ =&gt; {}
+}
+match p { P(0, _) =&gt; a(); P(x, y) =&gt; b(); }  // structs match by their fields</pre>
+        <p>A match works on enums, ints, bools and structs, and a field's pattern can be any pattern. The checker makes sure it handles every value (arms with a guard don't count) and that no arm comes too late to ever run, and lists what's missing as patterns to add. <code>Circle(c, ..)</code> skips the remaining fields, and a bare <code>Circle</code> matches any circle. Enums can have methods, live in arrays, structs and globals, and print as <code>Shape.Circle(Vec2(0.0, 0.0), 2.0)</code>. An enum whose variants have no fields converts to its index with <code>as int</code>. A zeroed enum holds its first variant, with zero fields. Under the hood, a match without guards is one <code>br_table</code> jump, and the variants share the value's slots. The sand example's whole world is a match.</p>
+        <h3>Slices</h3>
+        <pre>fn sum(xs: [int]) -&gt; int {     // [int] is a slice: part of an array
+  var t = 0;
+  for x in xs { t += x; }
+  return t;
+}
+sum(grid)                      // a var array is a slice of all of it
+sum(grid[10..20])              // also [a..=b], [a..] and [..b]
+let row = screen[y * WIDTH..(y + 1) * WIDTH];
+row[x] = 0xffffff;             // writes go to the array</pre>
+        <p>A slice is a pointer and a length, so passing and returning one is cheap. Reading, writing and slicing are bounds-checked. Slices can be locals, parameters, return values, fields, globals and array elements; a global slice starts out empty. A struct can hold a slice of itself, like <code>struct Node { val: int, kids: [Node] }</code>. Only <code>var</code> arrays can be sliced, because a slice can write, but <code>for</code> and <code>len</code> work on <code>let</code> arrays too. Slices have no <code>==</code> and print element by element. The quicksort example keeps a stack of slices still to sort.</p>
+        <h3>Function values</h3>
+        <pre>fn quad(t: float) -&gt; float { return t * t; }
+fn ease_out(f: fn(float) -&gt; float, t: float) -&gt; float {
+  return 1.0 - f(1.0 - t);       // call a function you were given
+}
+var ease = quad;                 // a function named without () is a value
+var curves: [fn(float) -&gt; float; 2] = [quad, cubic];
+ease_out(ease, 0.5)
+curves[i](t)                     // any expression that gives a function
+if ease == quad { ... }          // compare with == and !=
+struct Button { on: fn() }       // b.on() calls the field
+var smooth = fn(t: float) -&gt; float { return t * t * (3.0 - 2.0 * t); };
+ease_out(fn(t: float) -&gt; float { return t * t * t; }, 0.5)</pre>
+        <p>The type of a function value is its signature: <code>fn(int, int) -&gt; bool</code>, or <code>fn(Vec2)</code> for one that returns nothing. Function values can be locals, parameters, return values, fields, enum variants, globals and array elements. A function can also be written where a value goes, without a name: <code>fn(t: float) -&gt; float { ... }</code>. It's a top-level function underneath, named after where it's written (<code>main#fn1</code> is the first in <code>main</code>; the State tab shows that name), so it can't use the locals, <code>self</code> or type parameters around it: there are no closures. Built-ins and methods aren't values; wrap them in a function. A function variable that was never set holds no function, and calling it stops the program with its name and line. Under the hood a function value is its position in the module's table, called with <code>call_indirect</code>; a call through a constant is a plain call. The easing example keeps its curves in an array.</p>
+        <h3>Generics</h3>
+        <pre>enum Option&lt;T&gt; { None, Some(T) }
+struct Pair&lt;A, B&gt; { a: A, b: B }
+impl&lt;T&gt; Option&lt;T&gt; {              // methods for every Option
+  fn unwrap_or(self, d: T) -&gt; T {
+    return match self { Some(x) =&gt; x, None =&gt; d };
+  }
+}
+fn first&lt;T&gt;(xs: [T]) -&gt; T { return xs[0]; }
+
+let p = Pair(1, true);             // Pair&lt;int, bool&gt;, from the values
+let o: Option&lt;float&gt; = Option.None; // T from the type wanted
+let n = Option&lt;int&gt;.Some(3);       // or written out
+let f = first(floats);             // first&lt;float&gt;
+match o { Some(x) =&gt; {} None =&gt; {} }</pre>
+        <p>Structs, enums and functions can take type parameters. Types come from the values given, then from the type the result should have (a variable's or parameter's type, the return type, the other side of <code>==</code>), or you write them out; when values disagree, float beats int. Each set of types gets its own copy of the code, checked and compiled like code written by hand, so <code>==</code>, <code>+</code> or <code>var z: T;</code> work wherever the types allow, and cost nothing at run time. A generic's body is checked when something uses it. There are no traits, an <code>impl</code> covers every version of a type (<code>impl&lt;T&gt; Box&lt;T&gt;</code>), and methods can't add type parameters. The snake example runs on a <code>Ring&lt;T&gt;</code>.</p>
+        <h3>Tuples</h3>
+        <pre>fn divmod(a: int, b: int) -&gt; (int, int) {
+  return (a / b, a % b);
+}
+let (q, r) = divmod(17, 5);        // 3 2
+let t = (1, 2.5);                  // (int, float)
+print(t.0, t.1, t);                // 1 2.5 (1, 2.5)
+(x, y) = (y, x);                   // swap
+let ((a, _), ok) = ((1, 2), true); // nested; _ skips
+match (dx, dy) {
+  (0, 0) =&gt; {}
+  (0, _) | (_, 0) =&gt; {}
+  _ =&gt; {}
+}</pre>
+        <p>A tuple groups values without naming a struct: <code>(int, float)</code> is a type, <code>(1, 2.5)</code> a value, and <code>t.0</code> its first element. Tuples go wherever values go (arrays, fields, enum payloads, <code>Option&lt;(int, int)&gt;</code>), compare with <code>==</code>, and are taken apart by <code>let (a, b) = ...</code>, by assigning to <code>(a, b)</code> (the right side is worked out first) and by patterns. A tuple has at least two elements; <code>(x)</code> is just <code>x</code>. Like structs they live in locals, and taking one apart copies nothing.</p>
+        <h3>if let, while let, let ... else</h3>
+        <pre>if let Some(b) = best { print(b); } else { print("none yet"); }
+while let Some(d) = turns.pop_front() { ... }
+let Some(i) = find(body, c) else { return false; };
+print(i);                          // i exists from here on
+let Vec2(x, y) = v;                // always matches: no else
+for (name, score) in table { ... }
+if let Some(c) = food &amp;&amp; let Some(i) = find(body, c) &amp;&amp; i &gt; 0 { ... }</pre>
+        <p>When one case of a match matters, <code>if let</code> runs a block if the pattern matches, <code>while let</code> loops while it does, and <code>let ... else</code> binds the pattern's names for the rest of the block, running the <code>else</code> (which must <code>return</code>, <code>break</code> or <code>continue</code>) when it doesn't. They are matches underneath, so any pattern works and the code is the same. A pattern that always matches, like a struct's, needs no <code>else</code>. Lets and conditions chain with <code>&amp;&amp;</code>, each part seeing the names before it: a condition after a <code>let</code> is that arm's guard, and the <code>else</code> runs if any part fails (it doesn't see the pattern's names). <code>||</code> can't join a chain.</p>
         <h3>SIMD vectors</h3>
         <pre>let v = f32x4(1.0, 2.0, 3.0, 4.0);  // four 32-bit floats in one register
 let k = i32x4(7);                     // 7 in all four lanes
@@ -130,24 +252,32 @@ sound_at(t + 0.5, WAVE_TRIANGLE, note(60), note(60), 0.3, 0.5);</pre>
         <h3>Control flow</h3>
         <pre>if a &lt; b { } else if c { } else { }
 while cond { break; continue; }
+outer: for y in 0..4 {           // a label: break outer and continue outer
+  for x in 0..4 { if x == y { continue outer; } }
+}
 for i in 0..10 { }    // 0 to 9
 for i in 1..=10 { }   // 1 to 10
-let m = a &gt; b ? a : b;</pre>
+for x in grid { }     // each element of an array or slice
+let m = a &gt; b ? a : b;
+match n { 0 =&gt; a(); 1..=9 =&gt; b(); _ =&gt; {} }</pre>
         <h3>Operators</h3>
         <p><code>+ - * / %</code> · <code>== != &lt; &lt;= &gt; &gt;=</code> · <code>&amp;&amp; || !</code> · <code>&amp; | ^ ~ &lt;&lt; &gt;&gt; &gt;&gt;&gt;</code> · compound <code>+=</code> etc. Bitwise operators bind tighter than comparisons.</p>
         <h3>Built in</h3>
         <dl>
           <dt>Math</dt><dd>sqrt floor ceil trunc round abs min max clamp sin cos tan asin acos atan atan2 exp log pow fract mix smoothstep sign</dd>
           <dt>Drawing</dt><dd>pixel(x, y, c) · get_pixel(x, y) · clear(c) · rect(x, y, w, h, c) · circle(x, y, r, c) · line(x0, y0, x1, y1, c) · the <code>screen</code> array</dd>
+          <dt>Sprites</dt><dd>let S = sprite(`rows`) with 0-9 a-f for colors and . for none, or sprite(`rows`, [colors]) · S.draw(x, y) · S.draw_flipped(x, y) · S.draw_scaled(x, y, size) · S.draw_scaled_flipped(x, y, size) · S.draw_color(x, y, c) · S.pixel(i, j) · S.w S.h</dd>
           <dt>Color</dt><dd>rgb(r, g, b) with ints 0..255 · rgbf(r, g, b) with floats 0..1 · hsv(h, s, v) · blend(a, b, t)</dd>
           <dt>Text</dt><dd>text(x, y, s, c) · text_big(x, y, s, size, c) · number(x, y, n, c) · text_width(s) · print(a, b, ...)</dd>
           <dt>Input</dt><dd>mouse_x() mouse_y() mouse_down() · key_down(code) with KEY_LEFT KEY_RIGHT KEY_UP KEY_DOWN KEY_SPACE KEY_ENTER, or a letter's code like 65 for A</dd>
           <dt>Sound</dt><dd>sound(wave, freq, to_freq, seconds, volume) · sound_at(time, ...) · beep(freq, seconds) · note(midi) · now()</dd>
+          <dt>Tunes</dt><dd>let T = tune(`notes`, bpm): a line per voice, a word per half beat: a note like C4 F#3 Bb2, . for a rest, - to hold; start a line with square: triangle: saw: sine: or noise: · T.loop(start, volume) and T.play(start, volume), every frame · T.step_at(start, t) · T.note_at(voice, step) · T.seconds() · T.steps T.voices T.step</dd>
+          <dt>Tilemaps</dt><dd>let M = tilemap(`cells`, [WALL, COIN]): a character per cell: 0 is the first tile, 1 the next (up to z), . an empty cell; the tiles are sprites of one size · M.draw(x, y) · M.tile(i, j) (-1: empty or off the map) · M.set(i, j, v) · M.tile_at(x, y) in pixels from its corner · M.count(v) · M.reset() puts it back as the code has it · M.w M.h (cells) M.tw M.th (pixels a tile)</dd>
           <dt>Random</dt><dd>rand() in 0..1 · hash(n) · hash2(x, y) · hashf(n) · noise(x, y) · fbm(x, y, octaves)</dd>
-          <dt>Other</dt><dd>select(cond, a, b) · len(array or string) · PI · TAU</dd>
+          <dt>Other</dt><dd>select(cond, a, b) · len(array, slice or string) · PI · TAU</dd>
         </dl>
         <h3>Keys</h3>
-        <p><kbd>Ctrl</kbd>+<kbd>Enter</kbd> runs from the start · <kbd>Ctrl</kbd>+<kbd>/</kbd> comments lines · click the screen to give it the keyboard.</p>
+        <p><kbd>Ctrl</kbd>+<kbd>Enter</kbd> runs from the start · <kbd>Ctrl</kbd>+<kbd>/</kbd> comments lines · rest the mouse on a name to see its type · <kbd>Ctrl</kbd>+click or <kbd>F12</kbd> goes to where it's declared, the caret on a name marks its uses, <kbd>F2</kbd> renames it everywhere, <kbd>Ctrl</kbd>+<kbd>Space</kbd> lists the names that can go where you're typing, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> shows the signature of the call you're in · rest the mouse on a squiggle to see the error, and <kbd>Ctrl</kbd>+<kbd>.</kbd> makes the fix it suggests · with the caret in a <code>sprite(`...`)</code>, a pixel editor opens beside it: paint with the left button, rub out with the right, in a <code>tune(`...`)</code> a piano roll: click to place a note, drag to hold it, click it again to take it away, and in a <code>tilemap(`...`)</code> a map editor: pick a tile and paint · <kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> or <b>Format</b> lays the code out the standard way: indentation and spaces, keeping your comments and line breaks · click the screen to give it the keyboard · <b>Pause</b> stops the clock: then drag the slider or press <kbd>←</kbd> <kbd>→</kbd> to go back and forth through the last 20 seconds, frame by frame, and edit the code to redraw the frame shown · <b>Step through</b> (or <kbd>F11</kbd> while paused) runs the frame shown again line by line, with the locals and the calls that led there in the State tab: <kbd>F10</kbd> steps over a call, <kbd>F11</kbd> into it, <kbd>Shift</kbd>+<kbd>F11</kbd> out of the function, <kbd>F8</kbd> goes on to the next breakpoint (click the gutter or press <kbd>F9</kbd> to set one; while the program runs, the first frame that reaches one pauses there, and the eye next to a global in the State tab pauses the first frame that changes it), <kbd>Ctrl</kbd>+<kbd>F10</kbd> runs to the caret's line, <kbd>Shift</kbd>+<kbd>F10</kbd> steps back and <kbd>Shift</kbd>+<kbd>F8</kbd> goes back to the previous breakpoint, resting the mouse on a variable shows its value, and <kbd>Esc</kbd> stops · <b>GIF</b> records the screen until you press it again · <b>Export</b> downloads a web page that plays the program on its own · on a touch screen, buttons under the screen press the keys the program reads, and a gamepad works anywhere.</p>
       </div>
     </div>
   </section>

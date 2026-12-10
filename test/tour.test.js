@@ -21,12 +21,14 @@ async function passes(lesson, code, { seconds = 8, tabsSeen = new Set() } = {}) 
   let sounds = 0;
   let frameSounds = 0;
   let maxSounds = 0;
+  const notes = new Set(); // as the runner records them
   const inst = await instantiate(r, {
     input,
     print: (l) => output.push(l),
-    sound: () => {
+    sound: (e) => {
       sounds++;
       frameSounds++;
+      if (e.wave !== 4) notes.add(Math.round(69 + 12 * Math.log2(e.freq / 440)));
     },
   });
   inst.main();
@@ -45,6 +47,7 @@ async function passes(lesson, code, { seconds = 8, tabsSeen = new Set() } = {}) 
         elapsed: f / 60,
         sounds,
         maxSounds,
+        notes,
         tabsSeen,
         memo,
       };
@@ -90,6 +93,35 @@ const ALTERNATIVES = {
     LESSONS.find((l) => l.id === 'structs').code.replace(
       '  clear(0x101820);',
       '  if pos.x > 310.0 { vel.x = -abs(vel.x); }\n  if pos.x < 10.0 { vel.x = abs(vel.x); }\n  clear(0x101820);',
+    ),
+  ],
+  tunes: [LESSONS.find((l) => l.id === 'tunes').code.replace('C5 D5 .  C5', 'C5 D5 E5 -')],
+  maps: [
+    // coins in a row, and the empty cells written over the walls' middle
+    LESSONS.find((l) => l.id === 'maps').code.replace('0..1.......1..0', '0.11.1.1.1.1..0'),
+    LESSONS.find((l) => l.id === 'maps').code.replace('0.....000.....0', '0..1111111111.0'),
+  ],
+  slices: [
+    LESSONS.find((l) => l.id === 'slices').code.replace('  chart(scores, 20, 0x4da6ff);\n', '  chart(scores, 20, 0x4da6ff);\n  chart(scores[4..=7], 180, 0xffa500);\n'),
+    LESSONS.find((l) => l.id === 'slices').code.replace('  chart(scores, 20, 0x4da6ff);\n', '  chart(scores[..4], 20, 0x4da6ff);\n  chart(scores[len(scores) - 4..len(scores)], 180, 0xff8800);\n'),
+  ],
+  fnvalues: [
+    // a function stored in a variable first, and a curve that leaves the screen in places
+    LESSONS.find((l) => l.id === 'fnvalues').code.replace(
+      '  plot(ramp, 0x7ee787);\n',
+      '  plot(ramp, 0x7ee787);\n  let mine = spike;\n  plot(mine, 0xffa500);\n',
+    ) + 'fn spike(x: float) -> float { return 1.0 / (x * 8.0 + 0.5) - 0.4; }\n',
+    // an existing function, plotted again in orange
+    LESSONS.find((l) => l.id === 'fnvalues').code.replace('  plot(ramp, 0x7ee787);\n', '  plot(ramp, 0x7ee787);\n  plot(wave, 0xff9900);\n'),
+  ],
+  generics: [
+    // another name for the function and its type parameter
+    LESSONS.find((l) => l.id === 'generics').solution.replaceAll('largest', 'biggest').replaceAll('<T>', '<N>').replace('[T]) -> T', '[N]) -> N'),
+  ],
+  enums: [
+    LESSONS.find((l) => l.id === 'enums').code.replace(
+      '    Red => 0xff3030,\n    _ => 0x505050,',
+      '    Red => 0xff3030,\n    Green => 0x00ff00,\n    _ => 0xffff00,',
     ),
   ],
 };

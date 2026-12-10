@@ -2,7 +2,7 @@
 //
 // INTRINSICS compile to inline WebAssembly instructions.
 // IMPORTS are provided by the host (browser or Node) at instantiation time.
-// SPECIAL builtins have custom type rules (variadic print, generic select, len).
+// SPECIAL builtins have custom type rules (variadic print, generic select, len, sprite, tune, tilemap).
 
 const F = 'float';
 const I = 'int';
@@ -32,6 +32,15 @@ export const INTRINSICS = {
   // Reinterpret the same 128 bits: an f32x4's IEEE 754 bit patterns as ints, and back.
   to_bits: [[[F4], I4]],
   from_bits: [[[I4], F4]],
+  // The prelude's, for formatted strings: write a byte or a word of memory,
+  // read a byte, take an address as a string (its length, then its bytes),
+  // and where the space for building them starts and ends (see codegen.js).
+  __store8: [[[I, I], 'void']],
+  __store32: [[[I, I], 'void']],
+  __load8: [[[I], I]],
+  __str_at: [[[I], S]],
+  __fmt_base: [[[], I]],
+  __fmt_limit: [[[], I]],
 };
 
 // Host imports. Names starting with "__" are internal and can't be called directly.
@@ -60,10 +69,19 @@ export const IMPORTS = {
   __print_s: { params: [S], ret: 'void' },
   __print_end: { params: [], ret: 'void' },
   __trap: { params: [I, I], ret: 'void' },
+  __trap_bounds: { params: [I, I, I, I], ret: 'void' },
   __sound: { params: [F, I, F, F, F, F], ret: 'void' },
+  // a program compiled with { debug: true } asks before each statement whether
+  // to stop there (see debugFrame in debug.js), and says when calls begin and end
+  __step: { params: [I], ret: I },
+  __stop: { params: [], ret: 'void' },
+  __enter: { params: [I], ret: 'void' },
+  __leave: { params: [], ret: 'void' },
+  // a program compiled with { breaks: lines } says when it runs one of those lines
+  __break: { params: [I], ret: 'void' },
 };
 
-export const SPECIAL = new Set(['print', 'select', 'len']);
+export const SPECIAL = new Set(['print', 'select', 'len', 'sprite', 'tune', 'tilemap']);
 
 // Pure builtins that may be evaluated at compile time.
 export const FOLDABLE = {

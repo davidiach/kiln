@@ -1,0 +1,239 @@
+// Falling sand. Every cell of the world holds a Cell, and the laws of this
+// little world are one match on it: sand falls and piles up, water flows and
+// levels out, plants drink water and grow, fire spreads through plants and
+// leaves smoke behind, and smoke drifts up and fades.
+//
+// Paint with the mouse. Pick a material with the keys 1-5 (or click the
+// toolbar); 0 erases.
+
+enum Cell {
+  Air,
+  Wall,
+  Sand,
+  Water,
+  Plant,
+  Fire(life: int),    // frames left to burn
+  Smoke(life: int),   // frames left before it clears
+}
+
+const W = 160;               // the world is W x H cells of 2 x 2 pixels
+const H = 110;
+const TOOLBAR = H * 2;       // the toolbar sits below the world
+
+var world: [Cell; W * H];
+var moved: [int; W * H];     // the frame each cell last moved in, so nothing moves twice
+var tick = 1;
+var rng = 0;
+
+let BRUSHES = [Cell.Air, Cell.Sand, Cell.Water, Cell.Wall, Cell.Plant, Cell.Fire(90)];
+var brush = 1;
+
+impl Cell {
+  fn name(self) -> str {
+    return match self {
+      Air => "ERASE", Wall => "WALL", Sand => "SAND", Water => "WATER",
+      Plant => "PLANT", Fire(_) => "FIRE", Smoke(_) => "SMOKE",
+    };
+  }
+}
+
+fn random(n: int) -> int {
+  rng += 1;
+  return (hash(rng) >>> 1) % n;
+}
+
+/** Outside the world counts as wall. */
+fn get(x: int, y: int) -> Cell {
+  if x < 0 || x >= W || y < 0 || y >= H { return Cell.Wall; }
+  return world[y * W + x];
+}
+
+fn set(x: int, y: int, c: Cell) {
+  world[y * W + x] = c;
+  moved[y * W + x] = tick;
+}
+
+/** How heavy a cell is. A cell sinks into a lighter neighbor by swapping with it. */
+fn density(c: Cell) -> int {
+  return match c {
+    Air => 0,
+    Smoke(_) | Fire(_) => 1,
+    Water => 2,
+    Sand => 3,
+    Wall | Plant => 100,     // these never move
+  };
+}
+
+/** Move the cell at (x, y) to (nx, ny) if what's there is lighter. */
+fn sink(x: int, y: int, nx: int, ny: int) -> bool {
+  let here = get(x, y);
+  let there = get(nx, ny);
+  if density(there) >= density(here) { return false; }
+  set(nx, ny, here);
+  set(x, y, there);
+  return true;
+}
+
+/** Water spreads sideways, up to 4 cells a frame, trying a random side first. */
+fn flow(x: int, y: int) {
+  let d = random(2) * 2 - 1;
+  for pass in 0..2 {
+    let dir = pass == 0 ? d : -d;
+    var to = x;
+    for k in 1..5 {
+      if density(get(x + dir * k, y)) >= density(Cell.Water) { break; }
+      to = x + dir * k;
+    }
+    if to != x {
+      sink(x, y, to, y);
+      return;
+    }
+  }
+}
+
+/** Fall straight down, else slide off diagonally (to a random side first). */
+fn fall(x: int, y: int) -> bool {
+  if sink(x, y, x, y + 1) { return true; }
+  let d = random(2) * 2 - 1;
+  return sink(x, y, x + d, y + 1) || sink(x, y, x - d, y + 1);
+}
+
+fn burn_neighbors(x: int, y: int) {
+  for k in 0..4 {
+    let nx = x + (k == 0 ? 1 : k == 1 ? -1 : 0);
+    let ny = y + (k == 2 ? 1 : k == 3 ? -1 : 0);
+    if get(nx, ny) == Cell.Plant && random(12) == 0 { set(nx, ny, Cell.Fire(40 + random(50))); }
+  }
+}
+
+fn update(x: int, y: int) {
+  if moved[y * W + x] == tick { return; }
+  match get(x, y) {
+    Air | Wall => {}
+    Sand => fall(x, y);
+    Water => if !fall(x, y) { flow(x, y); }
+    Plant => {
+      // now and then, grow into a neighboring drop of water
+      if random(80) == 0 {
+        let nx = x + random(3) - 1;
+        let ny = y + random(3) - 1;
+        if get(nx, ny) == Cell.Water { set(nx, ny, Cell.Plant); }
+      }
+    }
+    Fire(life) => {
+      if life <= 0 || get(x, y - 1) == Cell.Water || get(x, y + 1) == Cell.Water {
+        set(x, y, Cell.Smoke(30 + random(40)));
+      } else {
+        burn_neighbors(x, y);
+        // flames lick upward
+        if life > 8 && random(4) == 0 && get(x, y - 1) == Cell.Air { set(x, y - 1, Cell.Fire(life / 3)); }
+        set(x, y, Cell.Fire(life - 1));
+      }
+    }
+    Smoke(..=0) => set(x, y, Cell.Air);     // smoke that has run out clears
+    Smoke(life) => {
+      set(x, y, Cell.Smoke(life - 1));
+      let d = random(3) - 1;
+      if get(x + d, y - 1) == Cell.Air { sink(x, y, x + d, y - 1); }
+    }
+  }
+}
+
+fn color(c: Cell, x: int, y: int) -> int {
+  let grain = (hash2(x, y) >>> 3) & 31;
+  return match c {
+    Air => rgb(12, 14, 26 + y / 6),
+    Wall => rgb(78 + grain, 76 + grain, 84 + grain),
+    Sand => rgb(214 + grain, 178 + grain, 110 + grain / 2),
+    Water => rgb(30, 90 + grain, 200 + grain),
+    Plant => rgb(40 + grain, 150 + grain * 2, 60),
+    Fire(life) => hsv(min(life, 60) as float / 400.0, 1.0, 0.6 + min(life, 40) as float / 100.0),
+    Smoke(life) => rgb(30 + life, 30 + life, 36 + life),
+  };
+}
+
+fn paint(cx: int, cy: int) {
+  for dy in -3..=3 {
+    for dx in -3..=3 {
+      let x = cx + dx;
+      let y = cy + dy;
+      if dx * dx + dy * dy > 10 || x < 0 || x >= W || y < 0 || y >= H { continue; }
+      let c = BRUSHES[brush];
+      // sand and water go on as a sprinkle, so they fall as grains
+      let sprinkle = c == Cell.Sand || c == Cell.Water;
+      if !sprinkle || random(3) == 0 { set(x, y, c); }
+    }
+  }
+}
+
+/** The starting scene: a ramp, a pond with seaweed, a hedge on a shelf, and two taps. */
+fn main() {
+  for x in 0..W {
+    for y in H - 4..H { set(x, y, Cell.Wall); }
+  }
+  for i in 0..40 {
+    set(6 + i, 38 + i / 2, Cell.Wall);                           // the ramp, two cells thick
+    set(6 + i, 39 + i / 2, Cell.Wall);                           // so grains can't slip through
+  }
+  for y in 72..H - 4 {
+    set(58, y, Cell.Wall);                                       // the pond
+    set(112, y, Cell.Wall);
+  }
+  for x in 59..112 {
+    for y in 84..H - 4 { set(x, y, Cell.Water); }
+  }
+  for k in 0..4 { set(66 + k * 13, H - 5, Cell.Plant); }         // seaweed seeds
+  for x in 122..158 {
+    set(x, 62, Cell.Wall);                                       // the shelf
+    for y in 50..62 {
+      if random(4) != 0 { set(x, y, Cell.Plant); }               // the hedge
+    }
+  }
+}
+
+fn frame(t: float) {
+  tick += 1;
+  // taps: sand on the left, water on the right, and a spark after a while
+  if t < 6.0 {
+    if random(2) == 0 { set(12 + random(4), 2, Cell.Sand); }
+    if random(3) == 0 { set(84 + random(3), 2, Cell.Water); }
+  }
+  if tick == 60 { set(140, 55, Cell.Fire(90)); }                 // a spark in the hedge
+
+  for k in 0..6 {
+    if key_down(48 + k) { brush = k; }
+  }
+  let mx = mouse_x();
+  let my = mouse_y();
+  if mouse_down() {
+    if my >= TOOLBAR { brush = clamp(mx / 53, 0, 5); }
+    else { paint(mx / 2, my / 2); }
+  }
+
+  for row in 0..H {
+    let y = H - 1 - row;                       // bottom up, so things fall one cell per frame
+    for col in 0..W {
+      let x = (tick + y) % 2 == 0 ? col : W - 1 - col;   // alternate sides, so nothing drifts
+      update(x, y);
+    }
+  }
+
+  // Each cell is 2 x 2 pixels, stored straight into the screen: rect() did
+  // this before, and the Profile tab showed it took 40% of every frame.
+  for y in 0..H {
+    for x in 0..W {
+      let c = color(world[y * W + x], x, y);
+      let at = y * 2 * WIDTH + x * 2;
+      screen[at] = c;
+      screen[at + 1] = c;
+      screen[at + WIDTH] = c;
+      screen[at + WIDTH + 1] = c;
+    }
+  }
+  rect(0, TOOLBAR, WIDTH, HEIGHT - TOOLBAR, rgb(20, 22, 34));
+  for k in 0..6 {
+    let x = k * 53 + 3;
+    rect(x, TOOLBAR + 4, 10, 10, color(BRUSHES[k], 0, 0));
+    text(x + 14, TOOLBAR + 7, BRUSHES[k].name(), k == brush ? rgb(255, 220, 120) : rgb(140, 145, 170));
+  }
+}
