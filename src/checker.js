@@ -11,6 +11,7 @@ import { CompileError, suggest } from './errors.js';
 import { PALETTE, parseSprite } from './sprites.js';
 import { DEFAULT_BPM, parseTune, stepSeconds, tuneNotes } from './tunes.js';
 import { CELLS, parseMap } from './maps.js';
+import { formatValue } from './fmt.js';
 import { INTRINSICS, IMPORTS, SPECIAL, FOLDABLE, nearest, isBuiltinName, signatureText } from './builtins.js';
 import {
   isStruct, isTuple, isEnum, isSlice, sliceOf, holdsSlice, isAggregate, isPlainEnum, holdsEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
@@ -120,6 +121,7 @@ class Checker {
     this.mapCells = []; // the cells of every tilemap(...), one int per cell (-1: empty)
     this.mapTiles = []; // their tiles, a Sprite value ([w, h, at]) each
     this.mapLits = []; // the maps written in the user's code: { start, end, tiles: [{ w, h, colors }] }
+    this.usesFormat = false; // whether a formatted string is built while the program runs
     this.mapList = []; // each map's value [w, h, tw, th, at, first_tile, tile_count], and a key for its cells as written
     this.mapAt = new Map(); // a map literal's place in the code -> its index in mapList
     this.structs = [];
@@ -1597,6 +1599,16 @@ class Checker {
     const vt = this.expr(s.value, s.op === '=' ? targetType : null);
     if (s.op === '=') {
       this.coerce(s.value, vt, targetType, `assignment to '${describeTarget(tgt)}'`);
+      // (one that comes back from a function is caught while the program runs)
+      if (s.value.kind === 'FStr' && s.value.constValue === undefined && vt === 'str') {
+        let root = tgt;
+        while (root.kind === 'Field' || root.kind === 'Index') root = root.target;
+        const where = root.kind === 'Ident' ? root.sym?.kind : null;
+        if (where === 'global' || where === 'array') {
+          this.err(`a formatted string lasts until the frame ends, so it can't be kept in '${describeTarget(tgt)}'`, s.value.span,
+            'keep the values it shows instead, and make the string where it\'s drawn or printed');
+        }
+      }
     } else {
       const fake = { kind: 'Binary', op: s.op, left: { kind: 'Placeholder', type: targetType, span: tgt.span }, right: s.value, span: s.span, opSpan: s.span };
       const rt = this.binaryType(fake, targetType, vt);
@@ -1710,6 +1722,8 @@ class Checker {
         return 'bool';
       case 'Str':
         return 'str';
+      case 'FStr':
+        return this.fstring(e);
       case 'Placeholder':
         return e.type;
       case 'Tuple':
@@ -2424,7 +2438,8 @@ class Checker {
       }
       return t;
     }
-    if (name in INTRINSICS) return this.intrinsicCall(e, INTRINSICS[name]);
+    // "__" intrinsics are the prelude's, like "__" imports
+    if (name in INTRINSICS && (!name.startsWith('__') || this.origin === 'prelude')) return this.intrinsicCall(e, INTRINSICS[name]);
     // "__" imports are internal: only the prelude may call them directly.
     if (name in IMPORTS && (!name.startsWith('__') || this.origin === 'prelude')) {
       const sig = IMPORTS[name];
@@ -2962,6 +2977,71 @@ class Checker {
       return null;
     }
     return tiles;
+  }
+
+  /**
+   * f"...": each value in braces is an int, float, bool or str. Values known
+   * while compiling become text, so a string of only those is a constant;
+   * the rest is built while the program runs, by the prelude's __fmt_*
+   * functions (see fmt.js), into e.pieces: { text } and { expr, spec }.
+   */
+  fstring(e) {
+    let ok = true;
+    for (const p of e.parts) {
+      if (!p.expr) continue;
+      const t = this.expr(p.expr);
+      if (t === 'error') {
+        ok = false;
+        continue;
+      }
+      if (t !== 'int' && t !== 'float' && t !== 'bool' && t !== 'str') {
+        const hint = isStruct(t) && t.fields?.length ? `show its fields, like {value.${t.fields[0].name}}` : isEnum(t) ? 'match it to a string first' : 'a formatted string shows ints, floats, bools and strings';
+        this.err(`can't put ${article(t)} in a formatted string`, p.expr.span, hint);
+        ok = false;
+        continue;
+      }
+      const s = p.spec;
+      if (!s) continue;
+      if (s.error) this.err(s.error, s, 'a format is a width like 5, <5 or >5 (left or right), 05 (zeros), and .2 for a float\'s decimals');
+      else if (s.precision !== null && t !== 'float') this.err(`only a float has decimals to show, and this is ${article(t)}`, s, t === 'int' ? 'make it a float first: {(n as float):.2}' : 'leave out the .N');
+      else if (s.zero && (t === 'str' || t === 'bool')) this.err(`only numbers are padded with zeros, and this is ${article(t)}`, s, 'text is padded with spaces: {name:8}, or {name:>8} on the right');
+      else continue;
+      ok = false;
+    }
+    if (!ok) return 'error';
+    const pieces = [];
+    for (const p of e.parts) {
+      if (p.expr && p.expr.constValue === undefined) {
+        pieces.push(p);
+        continue;
+      }
+      const text = p.expr ? formatValue(p.expr.constValue, p.expr.type, p.spec) : p.text;
+      const last = pieces[pieces.length - 1];
+      if (last && !last.expr) last.text += text;
+      else pieces.push({ text });
+    }
+    if (pieces.every((p) => !p.expr)) {
+      e.constValue = pieces.map((p) => p.text).join('');
+      return 'str';
+    }
+    if (!this.fn) {
+      this.err("this formatted string can't be made while compiling", e.span, 'only constants can go in braces here: it\'s made before the program runs');
+      return 'error';
+    }
+    // the prelude functions that build it, so they're compiled in
+    const fn = (name) => {
+      const sym = this.top.get(name);
+      this.fn.calls.add(sym);
+      return sym;
+    };
+    e.pieces = pieces;
+    e.fmt = { begin: fn('__fmt_begin'), end: fn('__fmt_end') };
+    for (const p of pieces) {
+      const name = p.expr ? `__fmt_${p.expr.type}` : '__fmt_text';
+      e.fmt[p.expr ? p.expr.type : 'text'] ??= fn(name);
+    }
+    this.usesFormat = true;
+    return 'str';
   }
 
   /** A sprite's own palette: a list of colors, or a 'let' array of them. */

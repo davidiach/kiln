@@ -58,7 +58,7 @@ function vlq(n) {
 
 const CHILDREN = [
   'left', 'right', 'operand', 'expr', 'cond', 'then', 'else', 'target', 'index', 'receiver', 'init', 'value', 'start', 'end', 'body', 'args',
-  'scrutinee', 'arms', 'guard', 'iter', 'lo', 'hi', 'fnExpr',
+  'scrutinee', 'arms', 'guard', 'iter', 'lo', 'hi', 'fnExpr', 'parts',
 ];
 
 /** The local variables a statement or expression mentions (reads or writes), anywhere inside it. */

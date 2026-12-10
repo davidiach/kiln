@@ -1309,6 +1309,19 @@ class Parser {
       case 'string':
         this.next();
         return { kind: 'Str', value: t.value, raw: !!t.raw, span: t };
+      case 'fstring': {
+        this.next();
+        // each value in braces is an expression of its own, parsed from its own tokens
+        const parts = t.parts.map((p) => {
+          if (!p.tokens) return { text: p.text };
+          const sub = new Parser(p.tokens);
+          const expr = sub.expr();
+          const rest = sub.peek();
+          if (rest.kind !== 'eof') throw sub.error(`expected '}' after the value, found ${sub.describe(rest)}`, rest, 'one value goes in each pair of braces; a ? b : c with a format needs parentheses: {(a ? b : c):5}');
+          return { expr, spec: p.spec, span: { start: p.open, end: p.close + 1, line: t.line, col: t.col + (p.open - t.start) } };
+        });
+        return { kind: 'FStr', parts, span: t };
+      }
       case 'ident': {
         this.next();
         if (this.is('<')) {

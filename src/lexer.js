@@ -1,9 +1,15 @@
 // Lexer: source text -> array of tokens.
 //
-// Token kinds: 'int' | 'float' | 'string' | 'ident' | 'keyword' | 'punct' | 'eof'
+// Token kinds: 'int' | 'float' | 'string' | 'fstring' | 'ident' | 'keyword' | 'punct' | 'eof'
 // Every token records its span (start/end offsets, 1-based line and column).
+//
+// A formatted string, f"SCORE {score:5}", is one 'fstring' token whose parts
+// are its text and, for each value in braces, the tokens of the value (lexed
+// where they are, so their spans point into the source) and the format after
+// a colon, if any.
 
 import { CompileError } from './errors.js';
+import { isSpec, parseSpec } from './fmt.js';
 
 export const KEYWORDS = new Set([
   'fn', 'let', 'var', 'const', 'if', 'else', 'while', 'for', 'in',
@@ -27,12 +33,13 @@ const isIdent = (c) => isIdentStart(c) || isDigit(c);
 
 const ESCAPES = { n: '\n', t: '\t', r: '\r', '0': '\0', '\\': '\\', '"': '"', "'": "'" };
 
-export function lex(src) {
+/** The tokens of `src`, or of src[from, to) (the value in a formatted string's braces) starting on `startLine`. */
+export function lex(src, from = 0, to = src.length, startLine = 1, startLineStart = 0) {
   const tokens = [];
-  const n = src.length;
-  let i = 0;
-  let line = 1;
-  let lineStart = 0;
+  const n = to;
+  let i = from;
+  let line = startLine;
+  let lineStart = startLineStart;
 
   let tokStart = 0;
   let tokLine = 1;
@@ -42,6 +49,86 @@ export function lex(src) {
     throw new CompileError(msg, span(), hint);
   };
   const push = (kind, text, value) => tokens.push({ kind, text, value, ...span() });
+  const failAt = (at, length, msg, hint) => {
+    throw new CompileError(msg, { start: at, end: at + length, line, col: at - lineStart + 1 }, hint);
+  };
+
+  /** A string's escape at i (a backslash): its character, and i moved past it. */
+  const escape = () => {
+    const esc = src[i + 1];
+    if (!(esc in ESCAPES)) {
+      i += 2;
+      fail(`unknown escape sequence '\\${esc ?? ''}'`, 'supported escapes: \\n \\t \\r \\0 \\\\ \\"');
+    }
+    i += 2;
+    return ESCAPES[esc];
+  };
+
+  /** f"...": i is at the quote. Text, {value} and {value:format} parts; {{ and }} are braces. */
+  const formatted = () => {
+    i++;
+    const parts = [];
+    let text = '';
+    let textStart = i;
+    const flush = (end) => {
+      if (text) parts.push({ text, start: textStart, end });
+      text = '';
+    };
+    for (;;) {
+      if (i >= n || src[i] === '\n') fail('unterminated string literal', 'strings must end with " on the same line');
+      const ch = src[i];
+      if (ch === '"') {
+        flush(i);
+        i++;
+        break;
+      }
+      if (ch === '\\') {
+        text += escape();
+      } else if ((ch === '{' || ch === '}') && src[i + 1] === ch) {
+        text += ch;
+        i += 2;
+      } else if (ch === '}') {
+        failAt(i, 1, 'a } on its own in a formatted string', 'write }} for a brace');
+      } else if (ch === '{') {
+        flush(i);
+        // the value runs to the matching }, past strings and brackets inside it
+        const open = i;
+        let j = i + 1;
+        let depth = 0;
+        let colon = -1;
+        while (j < n && src[j] !== '\n') {
+          const c = src[j];
+          if (c === '"') {
+            j++;
+            while (j < n && src[j] !== '"' && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
+            if (src[j] !== '"') break;
+          } else if (c === '(' || c === '[' || c === '{') depth++;
+          else if (c === ')' || c === ']') depth--;
+          else if (c === '}') {
+            if (depth === 0) break;
+            depth--;
+          } else if (c === ':' && depth === 0) colon = j;
+          j++;
+        }
+        if (src[j] !== '}') failAt(open, 1, 'this { has no } to close it', 'a value goes in braces, like {score}; write {{ for a brace');
+        // after the last colon, a format like 5 or .2 (a colon of a ? b : c is followed by a space)
+        let end = j;
+        let spec = null;
+        if (colon >= 0 && isSpec(src.slice(colon + 1, j))) {
+          end = colon;
+          spec = { ...parseSpec(src.slice(colon + 1, j)), start: colon + 1, end: j, line, col: colon + 2 - lineStart };
+        }
+        if (!src.slice(open + 1, end).trim()) failAt(open, j + 1 - open, 'nothing in these braces', 'put a value in them, like {score}, or write {{ and }} for braces');
+        parts.push({ tokens: lex(src, open + 1, end, line, lineStart), spec, start: open + 1, end, open, close: j });
+        i = j + 1;
+        textStart = i;
+      } else {
+        text += ch;
+        i++;
+      }
+    }
+    tokens.push({ kind: 'fstring', text: src.slice(tokStart, i), parts, ...span() });
+  };
 
   for (;;) {
     // Skip whitespace and comments.
@@ -140,6 +227,10 @@ export function lex(src) {
     if (isIdentStart(c)) {
       while (i < n && isIdent(src[i])) i++;
       const text = src.slice(tokStart, i);
+      if (text === 'f' && i < n && src[i] === '"') {
+        formatted();
+        continue;
+      }
       push(KEYWORDS.has(text) ? 'keyword' : 'ident', text, text);
       continue;
     }
@@ -155,13 +246,7 @@ export function lex(src) {
           break;
         }
         if (ch === '\\') {
-          const esc = src[i + 1];
-          if (!(esc in ESCAPES)) {
-            i += 2;
-            fail(`unknown escape sequence '\\${esc ?? ''}'`, 'supported escapes: \\n \\t \\r \\0 \\\\ \\"');
-          }
-          value += ESCAPES[esc];
-          i += 2;
+          value += escape();
         } else {
           value += ch;
           i++;

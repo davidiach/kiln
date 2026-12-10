@@ -32,6 +32,15 @@ export const INTRINSICS = {
   // Reinterpret the same 128 bits: an f32x4's IEEE 754 bit patterns as ints, and back.
   to_bits: [[[F4], I4]],
   from_bits: [[[I4], F4]],
+  // The prelude's, for formatted strings: write a byte or a word of memory,
+  // read a byte, take an address as a string (its length, then its bytes),
+  // and where the space for building them starts and ends (see codegen.js).
+  __store8: [[[I, I], 'void']],
+  __store32: [[[I, I], 'void']],
+  __load8: [[[I], I]],
+  __str_at: [[[I], S]],
+  __fmt_base: [[[], I]],
+  __fmt_limit: [[[], I]],
 };
 
 // Host imports. Names starting with "__" are internal and can't be called directly.
