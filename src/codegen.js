@@ -208,6 +208,9 @@ class Generator {
     this.debugSteps = [];
     this.debugFns = [];
     this.debugMemo = new Map();
+    // With options.breaks (line numbers): statements on those lines call
+    // __break(line) first, so the host knows a frame ran one of them.
+    this.breaks = options.breaks?.length ? new Set(options.breaks) : null;
     this.sources = Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, v.split('\n')]));
     this.sourceText = sources;
     this.fileNames = { user: options.filename ?? 'program.kiln', prelude: 'prelude.kiln' };
@@ -256,6 +259,7 @@ class Generator {
       f.arrays.forEach((a) => usedArrays.add(a));
     }
     if (this.debug) ['__step', '__stop', '__enter', '__leave'].forEach((n) => usedImports.add(n));
+    if (this.breaks) usedImports.add('__break');
 
     // ---- index spaces
     this.imports = Object.keys(IMPORTS)
@@ -778,6 +782,8 @@ class FnGen {
     // code can), its number in debug.fns, and the local holding where to
     // write the variables when stopped.
     this.debugging = gen.debug && sym.origin === 'user' && !sym.synthetic;
+    // With options.breaks: whether this function's lines can have breakpoints
+    this.watching = !!gen.breaks && sym.origin === 'user' && !sym.synthetic;
     this.debugFn = -1;
     this.debugAt = -1;
   }
@@ -1439,9 +1445,18 @@ class FnGen {
   loopSite() {
     // a loop stops before each test of its condition, rather than once before it starts
     if (this.debugging && !this.inlineMap) this.debugStep(this.span, true);
+    if (!this.inlineMap) this.breakpoint(this.span.line);
     if (!this.site) return;
     this.site = this.newSite(this.span, true);
     this.count(this.site);
+  }
+
+  /** With options.breaks: before a statement on one of those lines, tell the host. */
+  breakpoint(line) {
+    if (!this.watching || !this.gen.breaks.has(line)) return;
+    this.comment(`breakpoint on line ${line}`);
+    this.emit('i32.const', line);
+    this.callImport('__break');
   }
 
   /**
@@ -1465,7 +1480,10 @@ class FnGen {
   stmtCode(s) {
     if (s.kind !== 'Block') this.lineComment(s.span);
     if (this.site && s.kind !== 'Block') this.count(this.site);
-    if (this.debugging && !this.inlineMap && !['Block', 'While', 'For', 'ForEach'].includes(s.kind) && !unpacked(s)) this.debugStep(s.span);
+    if (!this.inlineMap && !['Block', 'While', 'For', 'ForEach'].includes(s.kind) && !unpacked(s)) {
+      if (this.debugging) this.debugStep(s.span);
+      this.breakpoint(s.span.line);
+    }
     switch (s.kind) {
       case 'Let': {
         const type = s.sym.type;
@@ -2304,6 +2322,7 @@ class FnGen {
     if (this.inlineStack.includes(sym) || this.inlineStack.length >= INLINE_MAX_DEPTH) return false;
     const body = sym.decl.body.body;
     if (body.length !== 1 || body[0].kind !== 'Return' || !body[0].value) return false;
+    if (this.gen.breaks?.has(body[0].span.line) && sym.origin === 'user') return false; // called, so it can say it ran
     if (sym.inlineSize === undefined) sym.inlineSize = exprSize(body[0].value);
     return sym.inlineSize <= INLINE_MAX_NODES && this.inlinedNodes + sym.inlineSize <= INLINE_BUDGET;
   }

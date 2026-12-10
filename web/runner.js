@@ -10,7 +10,7 @@ const START_LIMIT_MS = 10000;
 const FRAME_LIMIT_MS = 3000;
 
 export class Runner {
-  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState, onSwap, onSnapshot, onProfile, onTimeline, onDebug }) {
+  constructor({ canvas, width, height, workerSource, audio, onPrint, onError, onState, onSwap, onSnapshot, onProfile, onTimeline, onDebug, onBreak, hostOptions }) {
     this.audio = audio;
     this.canvas = canvas;
     this.width = width;
@@ -39,6 +39,9 @@ export class Runner {
     this.onTimeline = onTimeline;
     // Stepping through the frame shown, while paused: where each step stopped.
     this.onDebug = onDebug;
+    // A frame of a build with breakpoints ran one of their lines: it pauses after that frame.
+    this.onBreak = onBreak;
+    this.hostOptions = hostOptions; // for createHost(), when the program runs on this thread
     this.paused = false;
     this.timeline = null;
     this.queue = []; // pause, seek and resume messages waiting for the worker
@@ -96,10 +99,13 @@ export class Runner {
    * running, which keeps its state (see transferState in runtime.js) and
    * goes on with the next frame instead of starting over. Returns false when
    * there is nothing running to take it over: start() it instead.
+   * With `keep`, `compiled` is the same program, only with other breakpoints:
+   * the worker keeps the history to rewind through, if the state fits.
    */
-  swap(compiled) {
+  swap(compiled, { keep = false } = {}) {
     if (!this.worker || !this.ready || (this.state !== 'running' && this.state !== 'paused') || !compiled.state || !this.program.state) return false;
     this.pendingSwap = this.programOf(compiled);
+    this.pendingKeep = keep && (this.pendingKeep ?? true); // an edit waiting to go in starts the history again anyway
     return true;
   }
 
@@ -142,7 +148,7 @@ export class Runner {
 
   /**
    * While paused, run the frame shown again up to the statement `goal` picks
-   * (see debugFrame in runtime.js), with `compiled`, a { debug: true } build
+   * (see debugFrame in src/debug.js), with `compiled`, a { debug: true } build
    * of the program, given the first time. onDebug gets where it stopped.
    */
   debug(compiled, goal) {
@@ -192,6 +198,7 @@ export class Runner {
     this.worker = null;
     this.busy = false;
     this.pendingSwap = null;
+    this.pendingKeep = null;
   }
 
   spawn() {
@@ -222,7 +229,7 @@ export class Runner {
       }
     }
     const handle = { dead: false };
-    const host = createHost((msg) => queueMicrotask(() => !handle.dead && handle === this.worker && this.receive(msg)));
+    const host = createHost((msg) => queueMicrotask(() => !handle.dead && handle === this.worker && this.receive(msg)), this.hostOptions);
     handle.postMessage = (m) => host.handle(m);
     handle.terminate = () => (handle.dead = true);
     return handle;
@@ -274,6 +281,7 @@ export class Runner {
     } else if (msg.type === 'frame') {
       this.frames++;
       this.lastT = msg.t;
+      if (msg.hit && this.pause()) this.onBreak?.(msg.hit);
     } else if (msg.type === 'paused' || msg.type === 'seeked') {
       if (this.paused) {
         this.timeline = msg.at;
@@ -334,8 +342,10 @@ export class Runner {
     }
     if (this.worker && this.ready && this.pendingSwap && !this.busy) {
       this.program = this.pendingSwap;
+      const keep = this.pendingKeep;
       this.pendingSwap = null;
-      this.send({ type: 'swap', t: this.now(), program: this.program, input: this.inputMessage(), paused: this.paused }, FRAME_LIMIT_MS);
+      this.pendingKeep = null;
+      this.send({ type: 'swap', t: this.now(), program: this.program, input: this.inputMessage(), paused: this.paused, keep }, FRAME_LIMIT_MS);
     }
     if (this.worker && this.ready && !this.paused && (this.hasFrame || this.hasAudio) && !this.busy) {
       this.pollGamepads();

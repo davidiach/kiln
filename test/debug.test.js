@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { compile } from '../src/compiler.js';
 import { createHost } from '../web/host.js';
-import { instantiate, debugFrame, saveState, loadState } from '../src/runtime.js';
+import { instantiate, saveState, loadState } from '../src/runtime.js';
+import { debugFrame } from '../src/debug.js';
 
 const SRC = `struct P { x: int, y: float }
 var hits = 0;
@@ -224,7 +225,7 @@ const inputAt = (i) => ({ mouseX: (i * 7) % 320, mouseY: 60 + ((i * 3) % 120), m
 
 function driver() {
   let last = null;
-  const host = createHost((msg) => (last = msg));
+  const host = createHost((msg) => (last = msg), { debugFrame });
   return async (msg) => {
     last = null;
     await host.handle(msg);

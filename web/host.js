@@ -1,7 +1,7 @@
 // Runs a compiled Kiln program and reports back through `post`.
 // Used inside a Web Worker, or directly on the main thread as a fallback.
 
-import { instantiate, explainError, transferState, inspectState, pokeState, takeProfile, seededRandom, saveState, loadState, debugFrame } from '../src/runtime.js';
+import { instantiate, explainError, transferState, inspectState, pokeState, takeProfile, seededRandom, saveState, loadState } from '../src/runtime.js';
 import { MAX_SOUNDS_PER_FRAME } from '../src/sound.js';
 
 const MAX_LINES = 400;
@@ -18,7 +18,11 @@ const MAX_AUDIO_CHUNK = 0.25; // seconds in one message, at most
 export const KEY_EVERY = 30;
 export const HISTORY = 20 * 60; // frames
 
-export function createHost(post) {
+/**
+ * The worker's side of the runner. `debugFrame` (from src/debug.js) lets it
+ * step through a paused frame; the standalone player leaves it out.
+ */
+export function createHost(post, { debugFrame = null } = {}) {
   let inst = null;
   let lines = [];
   let dropped = 0;
@@ -31,6 +35,14 @@ export function createHost(post) {
   let audioEnd = 0; // program time up to which audio has been computed
   const random = seededRandom((Math.random() * 2 ** 32) | 0);
   let replaying = false; // frames run again while rewinding print and play nothing
+  // Breakpoints, in a build with { breaks }: the first line with one that the
+  // frame running live reached. The frame runs to its end, and the runner
+  // pauses after it, so it can be stepped through up to there.
+  let inFrame = false;
+  let hit = null;
+  const onBreak = (line) => {
+    if (inFrame && !replaying) hit ??= line;
+  };
 
   /** The next chunk of the program's audio: up to AUDIO_LEAD ahead of `t`. */
   const audioChunk = (t) => {
@@ -206,6 +218,7 @@ export function createHost(post) {
   };
   const debugStep = async (msg) => {
     const h = history;
+    if (!debugFrame) return { error: "this page can't step through frames" };
     if (!inst || !h) return { error: 'only a program that is paused can be stepped through' };
     const n = h.cur;
     if (n <= h.first) return { error: "this frame's start isn't kept: go a frame forward first" };
@@ -267,7 +280,7 @@ export function createHost(post) {
           if (msg.sampleRate) audioRate = msg.sampleRate;
           audioEnd = msg.t;
           random.setState(msg.seed ?? (Math.random() * 2 ** 32) | 0);
-          inst = await instantiate(msg.program, { print, input, sound, random, startTime: msg.t, sampleRate: audioRate });
+          inst = await instantiate(msg.program, { print, input, sound, random, onBreak, startTime: msg.t, sampleRate: audioRate });
           inst.main();
           startHistory(0, msg.t);
           const profiled = mainProfile();
@@ -285,7 +298,13 @@ export function createHost(post) {
           // Values typed into the State tab take effect before the frame.
           const pokes = msg.pokes ?? [];
           const pokeErrors = pokes.map((p) => pokeState(inst, p.name, p.value)).filter(Boolean);
-          inst.frame(msg.t);
+          hit = null;
+          inFrame = true;
+          try {
+            inst.frame(msg.t);
+          } finally {
+            inFrame = false;
+          }
           const px = pixels();
           const audio = audioChunk(msg.t);
           addProfile(); // the frame and the audio computed for it
@@ -293,7 +312,7 @@ export function createHost(post) {
           const transfer = [px?.buffer, audio?.samples.buffer].filter(Boolean);
           const state = msg.peek ? snapshot() : undefined;
           const profiled = msg.profile ? takeFrames() : undefined;
-          post({ type: 'frame', t: msg.t, pixels: px, audio, state, pokeErrors, profile: profiled, ...flush() }, transfer);
+          post({ type: 'frame', t: msg.t, pixels: px, audio, state, pokeErrors, profile: profiled, hit, ...flush() }, transfer);
         } catch (e) {
           fail(e);
         }
@@ -303,6 +322,18 @@ export function createHost(post) {
         // While paused, the frame on screen is drawn again by the new version,
         // from the frame before it, so an edit shows right away.
         try {
+          if (msg.keep && history && sameLayout(msg.program.state, inst.compiled.state)) {
+            // the same program, built with other breakpoints: it carries on exactly where
+            // this one is, and the saves of the frames before still fit it
+            const next = await instantiate(msg.program, { print, input, sound, random, onBreak, startTime: timeOf(history.cur), sampleRate: audioRate });
+            loadState(next, saveState(inst));
+            next.clock.now = inst.clock.now;
+            inst = next;
+            resetProfile();
+            const report = { kept: [], partly: [], reset: [], added: [] };
+            post({ type: 'swapped', t: msg.t, report, at: where(), hasFrame: inst.hasFrame, hasAudio: inst.hasAudio, hasScreen: inst.hasScreen, ...flush() });
+            return;
+          }
           const h = history;
           const n = h ? h.cur : 0;
           let redo = null;
@@ -312,7 +343,7 @@ export function createHost(post) {
           }
           const t = h ? timeOf(redo ? n - 1 : n) : msg.t;
           if (!msg.paused) setInput(msg.input);
-          const next = await instantiate(msg.program, { print, input, sound, random, startTime: t, sampleRate: audioRate });
+          const next = await instantiate(msg.program, { print, input, sound, random, onBreak, startTime: t, sampleRate: audioRate });
           const report = transferState(inst, next);
           inst = next;
           resetProfile();

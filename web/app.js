@@ -3,6 +3,7 @@
 import { compile, PRELUDE } from '../src/compiler.js';
 import { rename } from '../src/rename.js';
 import { profileLines } from '../src/runtime.js';
+import { debugFrame } from '../src/debug.js';
 import { createEditor } from './editor.js';
 import { Runner } from './runner.js';
 import { AudioEngine } from './audio.js';
@@ -47,13 +48,25 @@ let rendered = { wat: null, bytes: null };
 let runtimeError = null;
 let profileShown = null; // the Profile tab's numbers: { p: profileLines(...), main, frames }
 let quietSwap = false; // the next swap only adds or removes the profiler's counters
-let runningBuild = null; // the version the runner has: { src, profile }, to build the same program for stepping
+let runningBuild = null; // the version the runner has: { src, profile, breaks }, to build the same program for stepping
+let pendingBreak = null; // the line of the breakpoint the program paused at, until stepping starts there
+let breaksTimer = 0;
 
-const editor = createEditor($('#editor'), { onChange: onEdit, onRun: () => run(true), onRename: (at, name) => rename(editor.value, at, name) });
+const editor = createEditor($('#editor'), {
+  onChange: onEdit,
+  onRun: () => run(true),
+  onRename: (at, name) => rename(editor.value, at, name),
+  onBreakpoints: () => {
+    clearTimeout(breaksTimer);
+    breaksTimer = setTimeout(rebuildBreaks, 150);
+  },
+});
 const audio = new AudioEngine({ muted: store.get('kiln.muted') === '1', onChange: showSound });
 const runner = new Runner({
   audio,
   onDebug: showStop,
+  onBreak: breakHit,
+  hostOptions: { debugFrame }, // if workers aren't available
   canvas: $('#screen'),
   width: 320,
   height: 240,
@@ -157,7 +170,7 @@ function keepState() {
   return $('#keep').checked && !tour.active;
 }
 
-function doCompile() {
+function doCompile({ profile = activeTab === 'profile' } = {}) {
   const src = editor.value;
   let r;
   try {
@@ -165,8 +178,11 @@ function doCompile() {
     // exportState: live edits can hand the program's state to the new version.
     // profile: while the Profile tab is open, statements count their runs.
     // hovers: what each name is, shown when the mouse rests on it in the editor.
-    r = compile(src, { filename: $('#filename').textContent || 'program.kiln', exportState: true, profile: activeTab === 'profile', hovers: true });
+    // breaks: the lines with breakpoints say when they run, to pause there.
+    const breaks = [...editor.breakpoints].sort((a, b) => a - b);
+    r = compile(src, { filename: $('#filename').textContent || 'program.kiln', exportState: true, profile, hovers: true, breaks });
     r.source = src;
+    r.breaks = breaks.join(',');
   } catch (e) {
     r = { ok: false, errors: [{ message: `internal compiler error: ${e.message}`, span: { line: 1, col: 1, start: 0, end: 0 } }] };
     console.error(e);
@@ -216,14 +232,36 @@ function start(r, resetTime) {
   $('#keep').parentElement.hidden = tour.active;
   tour.noteRestart();
   runner.start(r, { resetTime });
-  runningBuild = { src: r.source, profile: !!r.profile };
+  runningBuild = { src: r.source, profile: !!r.profile, breaks: r.breaks };
   showPad(r);
 }
 
 /** `r` took over the running program's state. */
 function swapped(r) {
-  runningBuild = { src: r.source, profile: !!r.profile };
+  runningBuild = { src: r.source, profile: !!r.profile, breaks: r.breaks };
   showPad(r);
+}
+
+/**
+ * The breakpoints changed: the program running (or paused) gets a build that
+ * says when it runs their lines. It's the same program, so it carries on
+ * exactly where it was, history to rewind through included. If the code in
+ * the editor isn't what's running, the next run or edit takes them along.
+ */
+function rebuildBreaks() {
+  if (!runningBuild || editor.value !== runningBuild.src || !['running', 'paused'].includes(runner.state)) return;
+  if ([...editor.breakpoints].sort((a, b) => a - b).join(',') === runningBuild.breaks) return;
+  const r = doCompile({ profile: runningBuild.profile });
+  if (!r.ok) return;
+  quietSwap = true;
+  if (runner.swap(r, { keep: true })) swapped(r);
+  else quietSwap = false;
+}
+
+/** A frame ran a line with a breakpoint, and the runner paused after it: step through it up to there. */
+function breakHit(line) {
+  pendingBreak = line;
+  flashNote(`paused: frame reached the breakpoint on line ${line}`);
 }
 
 function showProblems(errors) {
@@ -462,6 +500,7 @@ function showTimeline(at) {
   showPause();
   if (!at) {
     seekingTo = null;
+    pendingBreak = null;
     closeDebug(); // stopped, resumed or started again
     return;
   }
@@ -482,6 +521,10 @@ function showTimeline(at) {
   if (focusScrub) {
     focusScrub = false;
     s.focus();
+  }
+  if (pendingBreak !== null && !debugging) {
+    pendingBreak = null;
+    startDebug('continue');
   }
 }
 
@@ -510,7 +553,7 @@ showPause();
 // same program with { debug: true } stops before a statement, and the editor
 // marks that line while the State tab shows the locals, the calls on the way
 // there and the globals as they are at that point. Every step runs the frame
-// again from its start (see debugFrame in runtime.js), so stepping never
+// again from its start (see debugFrame in src/debug.js), so stepping never
 // changes the program itself: stopping shows the whole frame again.
 let debugging = null; // { frame, stop, waiting, state: the debug build's, seen: Map of the locals shown before }
 

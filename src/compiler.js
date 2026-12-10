@@ -33,7 +33,10 @@ const now = () => (typeof performance !== 'undefined' ? performance.now() : Date
  * options.debug: before each statement of your own code, ask the host whether
  * to stop there and hand over the locals, and say when calls begin and end,
  * so a frame can be stepped through line by line (see debugFrame in
- * runtime.js). The result's `debug` describes each place it can stop.
+ * debug.js). The result's `debug` describes each place it can stop.
+ * options.breaks: line numbers. Statements on them call the host first (see
+ * onBreak in instantiate()), so a running program can pause at a breakpoint.
+ * Lines without breakpoints cost nothing, and functions with one aren't inlined.
  *
  * The result's `sourceMap` maps every instruction back to its Kiln line; see
  * withSourceMapURL() to point a binary at it.

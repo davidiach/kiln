@@ -230,6 +230,11 @@ next breakpoint, or to the end of the frame. Click the gutter, or press **F9** o
 or press **Ctrl+F10** to run to the line the caret is on. Values that changed since the last stop flash, and resting
 the mouse on a variable in the code shows its value there. **Esc** stops stepping and the whole frame is shown again.
 
+Breakpoints work while the program runs, too. Set one, and the first frame that reaches its line pauses the program
+and opens stepping right there, with the frames before still there to rewind through. Snake pauses at once on a line
+in `draw()`, but only when the snake moves on a line in `step()`, and never on the game-over screen's lines while the
+autopilot plays. Resume goes on until the next frame that reaches a breakpoint; clear them to let it run.
+
 Stepping never changes the program: each step runs the frame again from where it started, up to the next stop. So
 going back is as easy as going on: **Shift+F10** steps back to the line before (skipping over calls, like F10 the
 other way), and **Shift+F8** goes back to the previous breakpoint. You can step through the same frame as often as
@@ -1142,7 +1147,8 @@ source ──lex──▶ tokens ──parse──▶ AST ──check──▶ t
 | [`src/codegen.js`](src/codegen.js) | Emits wasm instructions and a matching WAT listing side by side; strips dead code |
 | [`src/wasm.js`](src/wasm.js) | LEB128, section encoding, the opcode table |
 | [`src/prelude.js`](src/prelude.js) | The standard library, in Kiln |
-| [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version, saves, running a frame up to a stop |
+| [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version, saves |
+| [`src/debug.js`](src/debug.js) | Running a frame up to a stop and reading the variables there, for the debugger (the exported player leaves it out) |
 | [`src/sound.js`](src/sound.js), [`src/synth.js`](src/synth.js) | The sound spec, and an offline synth with a WAV encoder |
 | [`src/png.js`](src/png.js), [`src/gif.js`](src/gif.js) | PNG screenshots, and animated GIFs for the CLI and the playground's GIF button |
 | [`web/`](web) | The playground: editor, worker runner with a watchdog, live edits, audio, inspector tabs (console, state, profile, WebAssembly, bytes), the guided tour, pause and rewind, stepping through a frame, GIF recording, touch controls and gamepads, and the standalone player that Export writes |
@@ -1209,7 +1215,7 @@ A few details I enjoyed:
   `__leave()` around their bodies, so the host knows the call stack. `__step` answers 0 to go on, or an address to
   stop: the function then writes each variable in scope to that address, leaf by leaf, and calls `__stop`, which
   throws out of the frame. The result's `debug.steps[id]` says the line and where each variable went, so
-  `debugFrame()` in [`src/runtime.js`](src/runtime.js) can read them back. To step, the worker loads the save of the
+  `debugFrame()` in [`src/debug.js`](src/debug.js) can read them back. To step, the worker loads the save of the
   frame before into a debug build of the same program (after checking that both keep their state in the same places)
   and runs the frame again up to a goal: step into stops at the next statement, step over at the next one no deeper
   in the call stack, step out at the next one less deep, continue only at a breakpoint. Stepping back runs the frame
@@ -1219,6 +1225,13 @@ A few details I enjoyed:
   and keeps each variable's wasm local until its scope ends, so every function can be stopped in and every variable
   read; the build that runs normally is the same as before, byte for byte. A frame of `raymarch.kiln` is ten
   million steps and runs again in about a quarter of a second.
+- **Breakpoints in a running program cost only their lines.** With `compile(src, { breaks: lines })`, statements on
+  those lines call an imported `__break(line)` first; nothing else changes, except that a one-line function with a
+  breakpoint is called instead of inlined, so it can say it ran. The worker notes the first line a live frame
+  reaches (not `main()`, not `audio()`, not frames run again while rewinding), and the runner pauses after that
+  frame, so the playground can step through it up to the breakpoint. Setting or clearing one swaps in a new build of
+  the same program: it carries on from a save of the old one, so the saves of earlier frames still fit it and the
+  history to rewind through stays.
 - **Exhaustiveness is the usefulness algorithm.** The checker turns patterns into trees of constructors (variants,
   structs, int intervals) and asks, arm by arm, whether an arm is *useful*: whether it matches some value no arm
   above it does (Maranget, *Warnings for pattern matching*, 2007). It specializes the rows by each constructor and
@@ -1325,7 +1338,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 409 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 414 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger and breakpoints, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -1344,7 +1357,8 @@ checked once something uses it. Tuples have no methods or operator methods of th
 `+=` can't assign to a tuple of places. Locals are reused at statement granularity, not per instruction, and source
 maps are per statement too, not per expression. Live edits match state by name, so renaming a global resets it. The
 formatter keeps your line breaks: it doesn't wrap long lines or join short ones. The debugger steps through
-`frame()` of a paused program; it can't stop `main()` or `audio()`, break while the program runs, or change a local.
+`frame()`; it can't stop `main()` or `audio()`, stop a frame while it runs (it pauses after it, then runs it again up
+to the breakpoint), or change a local.
 
 ## License
 
