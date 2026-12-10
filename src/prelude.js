@@ -443,4 +443,69 @@ impl Tune {
     return -1;
   }
 }
+
+// ---- tilemaps: levels drawn in the code with tilemap(\`...\`, tiles)
+
+// The cells of every map in the program, one int per cell: its tile (0 is
+// the first), or -1 for none. The program can change them, and __map_start
+// keeps them as the code has them. The compiler fills both in.
+var __map_cells = [-1];
+let __map_start = [-1];
+
+// The tiles of every map, one list after another.
+let __map_tiles = [Sprite(0, 0, 0)];
+
+// w by h cells, each tw by th pixels. Its cells start at __map_cells[at], and
+// its tile_count tiles at __map_tiles[first_tile].
+struct Tilemap { w: int, h: int, tw: int, th: int, at: int, first_tile: int, tile_count: int }
+
+impl Tilemap {
+  // Draw it with its top-left corner at (x, y). Only the cells on the screen
+  // are drawn, so a map can be much bigger than the screen and scroll.
+  fn draw(self, x: int, y: int) {
+    for j in max(-y / self.th, 0)..min(self.h, (HEIGHT - y + self.th - 1) / self.th) {
+      for i in max(-x / self.tw, 0)..min(self.w, (WIDTH - x + self.tw - 1) / self.tw) {
+        let v = __map_cells[self.at + j * self.w + i];
+        if v >= 0 && v < self.tile_count {
+          __map_tiles[self.first_tile + v].draw(x + i * self.tw, y + j * self.th);
+        }
+      }
+    }
+  }
+
+  // The tile in cell (i, j), or -1 where it's empty (or outside the map).
+  fn tile(self, i: int, j: int) -> int {
+    if i < 0 || i >= self.w || j < 0 || j >= self.h { return -1; }
+    return __map_cells[self.at + j * self.w + i];
+  }
+
+  // Put tile v in cell (i, j), or -1 to empty it. Outside the map, nothing happens.
+  fn set(self, i: int, j: int, v: int) {
+    if i < 0 || i >= self.w || j < 0 || j >= self.h { return; }
+    __map_cells[self.at + j * self.w + i] = v;
+  }
+
+  // The tile under the point (x, y), counted in pixels from the map's
+  // top-left corner: what's under a player, say.
+  fn tile_at(self, x: int, y: int) -> int {
+    if x < 0 || y < 0 { return -1; }
+    return self.tile(x / self.tw, y / self.th);
+  }
+
+  // How many cells hold tile v (-1 counts the empty ones).
+  fn count(self, v: int) -> int {
+    var n = 0;
+    for k in self.at..self.at + self.w * self.h {
+      if __map_cells[k] == v { n += 1; }
+    }
+    return n;
+  }
+
+  // Put every cell back as the code has it: start the level again.
+  fn reset(self) {
+    for k in self.at..self.at + self.w * self.h {
+      __map_cells[k] = __map_start[k];
+    }
+  }
+}
 `;

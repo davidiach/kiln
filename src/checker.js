@@ -10,6 +10,7 @@
 import { CompileError, suggest } from './errors.js';
 import { PALETTE, parseSprite } from './sprites.js';
 import { DEFAULT_BPM, parseTune, stepSeconds, tuneNotes } from './tunes.js';
+import { CELLS, parseMap } from './maps.js';
 import { INTRINSICS, IMPORTS, SPECIAL, FOLDABLE, nearest, isBuiltinName, signatureText } from './builtins.js';
 import {
   isStruct, isTuple, isEnum, isSlice, sliceOf, holdsSlice, isAggregate, isPlainEnum, holdsEnum, leafTypes, leafCount, numericKind, layoutStruct, layoutEnum, sizeOf,
@@ -116,6 +117,11 @@ class Checker {
     this.tuneAt = new Map(); // a tune's notes and tempo -> its index in tuneList
     this.tuneLits = []; // the tunes written in the user's code: { start, end, steps, voices, bpm }
     this.tuneList = []; // each tune's value: [steps, voices, at, count, step]
+    this.mapCells = []; // the cells of every tilemap(...), one int per cell (-1: empty)
+    this.mapTiles = []; // their tiles, a Sprite value ([w, h, at]) each
+    this.mapLits = []; // the maps written in the user's code: { start, end, tiles: [{ w, h, colors }] }
+    this.mapList = []; // each map's value [w, h, tw, th, at, first_tile, tile_count], and a key for its cells as written
+    this.mapAt = new Map(); // a map literal's place in the code -> its index in mapList
     this.structs = [];
     this.enums = [];
     this.impls = [];
@@ -273,6 +279,7 @@ class Checker {
     top.push({ name: 'select', kind: 'func', text: 'fn select(cond, a, b)    (built in)', origin: 'builtin' });
     top.push({ name: 'sprite', kind: 'func', text: 'fn sprite(pixels: str, palette: [int]) -> Sprite    (built in)', type: 'Sprite', origin: 'builtin' });
     top.push({ name: 'tune', kind: 'func', text: 'fn tune(notes: str, bpm: float) -> Tune    (built in)', type: 'Tune', origin: 'builtin' });
+    top.push({ name: 'tilemap', kind: 'func', text: 'fn tilemap(cells: str, tiles: [Sprite]) -> Tilemap    (built in)', type: 'Tilemap', origin: 'builtin' });
 
     const members = {};
     const add = (key, m) => (members[key] ??= []).some((x) => x.name === m.name) || members[key].push(m);
@@ -423,6 +430,22 @@ class Checker {
     if (notes?.kind === 'array' && notes.elem === 'int' && this.tuneNotes.length) {
       notes.init = this.tuneNotes;
       notes.size = this.tuneNotes.length;
+    }
+    // and __map_cells (which the program can change) and __map_start (how
+    // they began) the cells of the tilemap(...) calls, __map_tiles their tiles
+    if (this.mapCells.length) {
+      for (const name of ['__map_cells', '__map_start']) {
+        const a = this.top.get(name);
+        if (a?.kind === 'array' && a.elem === 'int') {
+          a.init = this.mapCells;
+          a.size = this.mapCells.length;
+        }
+      }
+      const tiles = this.top.get('__map_tiles');
+      if (tiles?.kind === 'array') {
+        tiles.init = this.mapTiles;
+        tiles.size = this.mapTiles.length;
+      }
     }
   }
 
@@ -2392,6 +2415,7 @@ class Checker {
     }
     if (name === 'sprite') return this.spriteCall(e);
     if (name === 'tune') return this.tuneCall(e);
+    if (name === 'tilemap') return this.mapCall(e);
     if (name === 'print' || name === 'select' || name === 'len') {
       const t = name === 'print' ? this.printCall(e) : name === 'select' ? this.selectCall(e) : this.lenCall(e);
       if (t !== 'error') {
@@ -2843,6 +2867,103 @@ class Checker {
     return Tu;
   }
 
+  /**
+   * tilemap(`rows`, tiles): a grid of cells, each a tile from a list of
+   * sprites, turned into a Tilemap while compiling (see maps.js). Its cells
+   * go into __map_cells, where the program can change them, so each literal
+   * is a map of its own, even if another one looks the same.
+   */
+  mapCall(e) {
+    e.builtin = 'tilemap';
+    const Tm = this.top.get('Tilemap');
+    const sig = 'tilemap(cells: str, tiles: [Sprite]) -> Tilemap';
+    this.hover(e.calleeSpan, () => `fn ${sig}    (built in)`, null, Tm);
+    const usage = 'tilemap(`0.1`, TILES), where TILES is a let array of sprites: 0 is the first, 1 the next, and . is an empty cell';
+    if (e.args.length !== 2) {
+      e.args.forEach((a) => this.expr(a));
+      this.err(`'tilemap' takes 2 arguments but ${e.args.length} ${e.args.length === 1 ? 'was' : 'were'} given`, e.span, usage);
+      return 'error';
+    }
+    const [lit, list] = e.args;
+    const t = this.expr(lit);
+    let ok = t !== 'error';
+    if (ok && (t !== 'str' || typeof lit.constValue !== 'string')) {
+      this.err(t === 'str' ? "a map's cells must be known while compiling" : `a map's cells are written as a string, not ${article(t)}`, lit.span, 'write them in backticks, a row per line, like tilemap(`00.1`, TILES)');
+      ok = false;
+    }
+    const tiles = this.mapTileList(list);
+    if (!tiles) ok = false;
+    if (!ok || !Tm) return 'error';
+    const text = lit.constValue;
+    // the playground's map editor draws with these, even while the cells are being typed
+    if (this.origin === 'user' && lit.kind === 'Str' && !this.mapLits.some((s) => s.start === lit.span.start)) {
+      this.mapLits.push({ start: lit.span.start, end: lit.span.end, tiles: tiles.map(([w, h, at]) => ({ w, h, colors: this.spritePixels.slice(at, at + w * h) })) });
+    }
+    const p = parseMap(text, tiles.length);
+    if (p.error) {
+      this.err(p.error, lit.kind === 'Str' && lit.raw ? spanIn(lit.span, text, p.offset, p.length) : lit.span, p.hint);
+      return 'error';
+    }
+    // a literal is one map wherever it's used (a function called twice makes the same one)
+    const place = `${this.origin}:${lit.span.start}`;
+    let k = this.mapAt.get(place);
+    if (k === undefined) {
+      if (this.mapCells.length + p.w * p.h > 64 * 1024) {
+        this.err(`the maps of this program have more than ${64 * 1024} cells between them`, lit.span, 'make the maps smaller');
+        return 'error';
+      }
+      const cells = p.rows.flat();
+      k = this.mapList.length;
+      this.mapAt.set(place, k);
+      const value = [p.w, p.h, tiles[0][0], tiles[0][1], this.mapCells.length, this.mapTiles.length, tiles.length];
+      this.mapList.push({ value, key: `${p.w}x${p.h}:${cellsKey(cells)}` });
+      this.mapCells.push(...cells);
+      this.mapTiles.push(...tiles.map((s) => [...s]));
+    }
+    e.constValue = [...this.mapList[k].value];
+    return Tm;
+  }
+
+  /** A map's tiles: a 'let' array of sprites, or a list of them. Gives their [w, h, at], or null. */
+  mapTileList(list) {
+    const hint = "a map's tiles are a list of sprites, like [WALL, COIN], or the name of a let array of them";
+    const Sp = this.top.get('Sprite');
+    let tiles = null;
+    if (list.kind === 'ArrayLit') {
+      const types = list.elements.map((x) => this.expr(x));
+      if (types.includes('error')) return null;
+      const bad = list.elements.find((x, i) => types[i] !== Sp || !Array.isArray(x.constValue));
+      if (bad) {
+        this.err(bad.type === Sp ? "a map's tiles must be known while compiling" : `a map's tiles are sprites, not ${article(bad.type)}`, bad.span, hint);
+        return null;
+      }
+      tiles = list.elements.map((x) => x.constValue);
+    } else if (list.kind === 'Ident' && this.lookup(list.name)?.kind === 'array') {
+      const sym = this.lookup(list.name);
+      this.hover(list.span, () => this.symText(sym), this.defOf(sym));
+      if (!this.resolveArray(sym)) return null;
+      if (sym.mutable || sym.elem !== Sp || !sym.init) {
+        this.err(`'${sym.name}' can't be a map's tiles: ${sym.mutable ? "they could change while the program runs, so it must be declared with 'let'" : sym.elem !== Sp ? `its elements are ${sym.elem}, not sprites` : 'it has no sprites'}`, list.span, hint);
+        return null;
+      }
+      tiles = sym.init.slice(0, sym.size);
+    } else {
+      const t = this.expr(list);
+      if (t !== 'error') this.err(`a map's tiles can't be ${article(t)}`, list.span, hint);
+      return null;
+    }
+    if (!tiles.length || tiles.length > CELLS.length) {
+      this.err(`a map has 1 to ${CELLS.length} tiles (0-9, then a-z), and this one has ${tiles.length}`, list.span, hint);
+      return null;
+    }
+    const odd = tiles.findIndex((s) => s[0] !== tiles[0][0] || s[1] !== tiles[0][1]);
+    if (odd > 0) {
+      this.err(`a map's tiles are all one size, but tile ${odd} is ${tiles[odd][0]}×${tiles[odd][1]} and tile 0 is ${tiles[0][0]}×${tiles[0][1]}`, list.span, 'draw them all the same size');
+      return null;
+    }
+    return tiles;
+  }
+
   /** A sprite's own palette: a list of colors, or a 'let' array of them. */
   spritePalette(pal) {
     const hint = 'a palette is a list of up to 16 colors, like [0x000000, 0xffffff], or the name of a let array of them';
@@ -3013,7 +3134,7 @@ class Checker {
         return;
       }
       case 'Call': {
-        if (e.builtin === 'sprite' || e.builtin === 'tune') return; // spriteCall or tuneCall made it
+        if (e.builtin === 'sprite' || e.builtin === 'tune' || e.builtin === 'tilemap') return; // spriteCall, tuneCall or mapCall made it
         if (e.ctor) {
           const vals = e.args.map((a) => a.constValue);
           if (vals.some((v) => v === undefined)) return;
@@ -3740,6 +3861,13 @@ export function printImport(t) {
 }
 
 /** The span of text[offset, offset + length) inside a `raw string` literal at `span`. */
+/** A short fingerprint of a map's cells as written, so a live edit can tell whether they changed. */
+function cellsKey(cells) {
+  let h = 0x811c9dc5;
+  for (const c of cells) h = Math.imul(h ^ (c + 1), 0x01000193) >>> 0;
+  return h.toString(36);
+}
+
 function spanIn(span, text, offset, length) {
   let line = span.line;
   let col = span.col + 1;

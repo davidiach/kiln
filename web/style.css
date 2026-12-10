@@ -364,6 +364,13 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .te-grid { display: block; cursor: crosshair; touch-action: none; }
 .tune-ed .se-head input { width: 52px; }
 .tune-ed .se-tool:disabled { opacity: 0.4; cursor: default; }
+.map-ed .se-body { max-width: min(560px, 100%); max-height: 360px; }
+.map-ed .se-pal, .map-ed .se-error { max-width: min(560px, 100%); }
+.me-tile { display: inline-flex; align-items: center; gap: 4px; width: auto; height: 28px; padding: 0 6px 0 3px; background: var(--bg); color: var(--muted); font: 11px var(--mono); }
+.me-tile canvas { display: block; width: 20px; height: 20px; object-fit: contain; image-rendering: pixelated; }
+.me-tile.none::before { content: ''; width: 20px; height: 20px; border-radius: 2px; background: repeating-conic-gradient(#d6d2c9 0 25%, #ebe8e1 0 50%) 0 0 / 10px 10px; }
+.me-tile.none { background: var(--bg); }
+.me-tile[aria-checked='true'] { color: var(--ink); }
 
 .hover-tip {
   position: absolute;

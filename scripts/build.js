@@ -30,6 +30,7 @@ const EXAMPLES = [
   ['snake', 'Snake (generics)'],
   ['meadow', 'Meadow (sprites)'],
   ['musicbox', 'Music box (tunes)'],
+  ['maze', 'Maze (tilemaps)'],
 ];
 
 const IMPORT = /^import\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"];?[ \t]*$/gm;

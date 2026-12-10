@@ -703,6 +703,89 @@ fn frame(t: float) {
     check: (c) => c.notes?.has(76),
   },
   {
+    id: 'maps',
+    title: 'Maps',
+    body: `<p><code>tilemap(\`...\`, [WALL, COIN])</code> is a level drawn in the code, a cell per character: <code>0</code> is the first tile in the list, <code>1</code> the next (up to <code>z</code>), and <code>.</code> an empty cell. The tiles are sprites, all one size.</p>
+<p><code>ROOM.draw(x, y)</code> draws it. While the program runs, <code>ROOM.tile(i, j)</code> reads a cell, <code>ROOM.set(i, j, 1)</code> changes one (a coin picked up becomes <code>-1</code>, say), <code>ROOM.count(1)</code> counts them and <code>ROOM.reset()</code> puts the level back as the code has it.</p>`,
+    task: `The room has 2 coins. Make it 6: type a <code>1</code> in place of four of the dots, or put the caret inside the map and paint them in the map editor that opens.`,
+    code: `let WALL = sprite(\`
+  bbbbbbba
+  bbbbbbba
+  aaaaaaaa
+  bbbabbbb
+  bbbabbbb
+  aaaaaaaa
+  bbbbbbba
+  aaaaaaaa
+\`);
+let COIN = sprite(\`
+  ........
+  ..7777..
+  .773377.
+  .773777.
+  .777777.
+  .777777.
+  ..7777..
+  ........
+\`);
+let ROOM = tilemap(\`
+  000000000000000
+  0.............0
+  0..1.......1..0
+  0.............0
+  0.....000.....0
+  0.............0
+  000000000000000
+\`, [WALL, COIN]);
+
+fn frame(t: float) {
+  clear(0x14121c);
+  ROOM.draw(100, 92);
+  text(100, 76, "COINS", 0x9a94a6);
+  number(136, 76, ROOM.count(1), 0xffffff);
+}
+`,
+    solution: `let WALL = sprite(\`
+  bbbbbbba
+  bbbbbbba
+  aaaaaaaa
+  bbbabbbb
+  bbbabbbb
+  aaaaaaaa
+  bbbbbbba
+  aaaaaaaa
+\`);
+let COIN = sprite(\`
+  ........
+  ..7777..
+  .773377.
+  .773777.
+  .777777.
+  .777777.
+  ..7777..
+  ........
+\`);
+let ROOM = tilemap(\`
+  000000000000000
+  0.............0
+  0..1.......1..0
+  0...1.....1...0
+  0.....000.....0
+  0...1.....1...0
+  000000000000000
+\`, [WALL, COIN]);
+
+fn frame(t: float) {
+  clear(0x14121c);
+  ROOM.draw(100, 92);
+  text(100, 76, "COINS", 0x9a94a6);
+  number(136, 76, ROOM.count(1), 0xffffff);
+}
+`,
+    // yellow on the screen: six coins' worth
+    check: (c) => c.screen.count(({ r, g, b }) => r > 200 && g > 180 && b < 120, 0, 0, 320, 240, 1) >= 6 * 26,
+  },
+  {
     id: 'wasm',
     title: 'Under the hood',
     body: `<p>Everything you wrote was compiled to real WebAssembly, in this page, as you typed. The <b>WebAssembly</b> tab shows the instructions your code became, with your source lines as comments. <b>Bytes</b> shows the binary itself, colored by section.</p>`,
@@ -721,5 +804,5 @@ fn frame(t: float) {
   },
 ];
 
-export const FINISHED = `<p>That's the whole tour. You can now draw, animate, take input, organize code with functions, arrays and structs, and make sound and music.</p>
+export const FINISHED = `<p>That's the whole tour. You can now draw, animate, take input, organize code with functions, arrays and structs, make sound and music, and draw levels.</p>
 <p>Next, open the examples in the menu: the ray marcher and the voxel landscape show what this little language can do, the step sequencer is fun to play with, and Stardust is a complete game. Everything you change is saved in this browser.</p>`;

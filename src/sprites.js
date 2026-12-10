@@ -88,7 +88,11 @@ export function parseSprite(text, colors = PALETTE.length) {
  * on one line if it was.
  */
 export function spriteText(rows, old = '\n') {
-  const lines = rows.map((r) => r.map((v) => (v < 0 ? '.' : DIGITS[v])).join(''));
+  return layoutRows(rows.map((r) => r.map((v) => (v < 0 ? '.' : DIGITS[v])).join('')), old);
+}
+
+/** Lines of a grid literal (a sprite's or a map's), laid out like `old`. */
+export function layoutRows(lines, old = '\n') {
   if (!old.includes('\n')) return lines.join('\n');
   const parts = old.split('\n');
   const rowIndent = parts.slice(1).find((l) => l.trim())?.match(/^\s*/)[0] ?? '  ';

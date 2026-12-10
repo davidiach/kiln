@@ -197,6 +197,7 @@ function doCompile({ profile = activeTab === 'profile' } = {}) {
   editor.setNames(r.names, r.hovers, src);
   editor.setSprites(r.sprites, src);
   editor.setTunes(r.tunes, src);
+  editor.setMaps(r.maps, src);
   runtimeError = null;
   if (r.ok) {
     lastGood = r;

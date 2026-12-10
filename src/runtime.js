@@ -475,7 +475,29 @@ export function transferState(from, to) {
     if (k < 0) return undefined;
     return b.tunes?.[k] ? [...b.tunes[k]] : null;
   };
-  const data = { Sprite: moveSprite, Tune: moveTune };
+  // And a map: each new map is paired with an old one written the same way
+  // (so one added above another doesn't disturb it), or failing that with
+  // the one in its place (the one being edited).
+  const oldMaps = a.maps ?? [];
+  const newMaps = b.maps ?? [];
+  const mapPair = new Map(); // old index -> new index
+  const taken = new Set();
+  newMaps.forEach((m, j) => {
+    const i = oldMaps.findIndex((o, i) => !mapPair.has(i) && o.key === m.key);
+    if (i >= 0) {
+      mapPair.set(i, j);
+      taken.add(j);
+    }
+  });
+  newMaps.forEach((m, j) => {
+    if (!taken.has(j) && j < oldMaps.length && !mapPair.has(j)) mapPair.set(j, j);
+  });
+  const moveMap = (v) => {
+    const i = oldMaps.findIndex((o) => o.value.every((x, k) => x === v[k]));
+    if (i < 0) return undefined;
+    return mapPair.has(i) ? [...newMaps[mapPair.get(i)].value] : null;
+  };
+  const data = { Sprite: moveSprite, Tune: moveTune, Tilemap: moveMap };
   const note = (entry, count) => {
     if (entry.origin !== 'user') return;
     const list = count.reset === 0 ? report.kept : count.kept === 0 ? report.reset : report.partly;
@@ -534,6 +556,20 @@ export function transferState(from, to) {
     const old = a.arrays.find((x) => x.name === arr.name);
     if (!old) {
       if (arr.origin === 'user') report.added.push(arr.name);
+      continue;
+    }
+    if (arr.name === '__map_cells') {
+      // The cells of a map the edit left as it was keep what the program did
+      // to them (a coin taken stays taken); a map written differently starts
+      // as it's written now, since that's the edit being made.
+      for (const [i, j] of mapPair) {
+        const o = oldMaps[i];
+        const m = newMaps[j];
+        if (o.key !== m.key) continue;
+        const [w, h, , , at] = m.value;
+        const from = old.addr + o.value[4] * old.stride;
+        new Uint8Array(newMem.buffer, arr.addr + at * arr.stride, w * h * arr.stride).set(new Uint8Array(oldMem.buffer, from, w * h * old.stride));
+      }
       continue;
     }
     const n = Math.min(old.length, arr.length);
@@ -705,7 +741,7 @@ const typeName = (d) => (typeof d === 'string' ? d : d.slice ? `[${typeName(d.sl
  */
 function holdsPointer(d, seen = new Set()) {
   if (typeof d === 'string') return false;
-  if (d.slice || d.struct === 'Sprite' || d.struct === 'Tune') return true;
+  if (d.slice || d.struct === 'Sprite' || d.struct === 'Tune' || d.struct === 'Tilemap') return true;
   if (seen.has(d)) return false;
   seen.add(d);
   const fields = d.fields ?? d.variants.flatMap((v) => v[1]);

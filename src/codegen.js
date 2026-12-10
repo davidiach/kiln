@@ -590,8 +590,9 @@ class Generator {
     // order, with their types, say which function each position means.
     const functions = this.table.map((f) => [f.name, fnTypeName(f.params.map((p) => String(p.type)), String(f.ret))]);
     // sprites: each sprite(...)'s [w, h, at], so a live edit can keep a global pointing at the same one;
-    // tunes: each tune(...)'s value, for the same reason
-    return { globals, arrays, vectors: vectors.length, strings: [...this.strings], functions, sprites: this.ck.spriteList, tunes: this.ck.tuneList, dataEnd: this.dataEnd };
+    // tunes: each tune(...)'s value, for the same reason; maps: each tilemap(...)'s value and a key
+    // for its cells as written, so an edit keeps a map's cells unless it changed them
+    return { globals, arrays, vectors: vectors.length, strings: [...this.strings], functions, sprites: this.ck.spriteList, tunes: this.ck.tuneList, maps: this.ck.mapList, dataEnd: this.dataEnd };
   }
 
   generateBodies() {

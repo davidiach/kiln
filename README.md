@@ -58,9 +58,9 @@ offline, from `file://`. There's nothing to install: the project has zero depend
 
 ### The guided tour
 
-New to Kiln? Press **Tour** in the playground (or open `#tour`). Seventeen short lessons cover printing, types,
+New to Kiln? Press **Tour** in the playground (or open `#tour`). Eighteen short lessons cover printing, types,
 drawing, loops, animation, input, functions, arrays, slices, structs, enums, functions as values, generics, sprites,
-sound, tunes, and finally the WebAssembly your code turns into.
+sound, tunes, maps, and finally the WebAssembly your code turns into.
 Each lesson explains one idea, gives you a starter program and sets one small task.
 
 ![A lesson in the guided tour, checked off after drawing a house](docs/img/tour.jpg)
@@ -202,6 +202,16 @@ voice:
 
 Each stroke is one edit, so **Ctrl+Z** takes it back, and the running program hears it at once: in the Music box
 example, the song changes as it plays, notes falling onto a keyboard.
+
+### Draw maps in the code
+
+A tilemap is a level written in the program, a character per cell (see [Tilemaps](#tilemaps)), and the editor shows
+each cell in the average color of its tile, so the walls and coins of a maze stand out in the code. Put the caret
+inside one and a map editor opens beside it, drawn with the tiles themselves: pick a tile and paint with the left
+button, empty cells with the right, fill an area, or change the map's size. Each stroke is one edit (**Ctrl+Z** takes
+it back), and the running program picks up the new level at once: in the Maze example, a wall painted in front of
+the slime makes it find another way. What the program did to the map it had, such as the coins already picked up,
+stays through edits elsewhere; an edit to the map itself starts it over as drawn.
 
 ### Record a GIF
 
@@ -392,7 +402,7 @@ fn main() {
 ```
 
 - **Types:** `int` (i32), `float` (f64), `bool`, `str` (in `"quotes"`, or in `` `backticks` `` as written, over
-  several lines if need be), structs, enums, SIMD vectors, [sprites](#sprites), [tunes](#tunes), fixed-size global arrays of any of
+  several lines if need be), structs, enums, SIMD vectors, [sprites](#sprites), [tunes](#tunes), [tilemaps](#tilemaps), fixed-size global arrays of any of
   those except `str`, [slices](#slices) of those arrays, and [functions](#function-values) like `fn(float) -> float`.
 - **No silent conversions.** `int + float` is an error that suggests `as float`. One concession for
   comfort: integer *literals* (and untyped integer constants) adapt to float context, so `x * 2` works when `x` is a float.
@@ -1158,6 +1168,45 @@ fn frame(t: float) {
 - **Mistakes point at the word:** `'Q2' isn't a note`, `the note 'E' needs an octave`, or `voice 2 of this tune is 14
   steps long, but voice 1 is 16`.
 
+### Tilemaps
+
+`tilemap(...)` turns a level drawn in the code into a `Tilemap`, while compiling. Each character is a cell: `0` is
+the first of its tiles, `1` the next, up to `z` for the 36th, and `.` is an empty cell. The tiles are sprites, all
+one size: a list of them, or the name of a `let` array.
+
+```rust
+let TILES = [FLOOR, WALL, COIN];    // sprites, 8×8 each
+let CAVE = tilemap(`
+  1111111111
+  1000020001
+  1011110101
+  1200000021
+  1111111111
+`, TILES);
+
+fn frame(t: float) {
+  CAVE.draw(0, 16);                 // its top-left corner at (0, 16): only the cells on the screen are drawn
+  if CAVE.tile(cx, cy) == 2 {       // the tile in a cell: -1 where it's empty, or off the map
+    CAVE.set(cx, cy, 0);            // change a cell: the coin is picked up
+  }
+  let under = CAVE.tile_at(px, py); // the tile under a point, in pixels from the map's corner
+  if CAVE.count(2) == 0 { ... }     // how many cells hold tile 2
+  CAVE.reset();                     // every cell back as the code has it: the level starts over
+}
+```
+
+- **A map's cells can change; its size can't.** `Tilemap(w, h, tw, th, at, first_tile, tile_count)` is a constant
+  like a sprite: its size in cells and its tiles' size in pixels, where its cells start in an array holding the cells
+  of every map, and where its tiles start in another. The cells array is a `var`, so `set` changes the level while the
+  program runs, and a copy of it as written lets `reset` put it back. A literal is one map wherever it's used, so a
+  function that returns `tilemap(...)` returns the same one each time.
+- **Mistakes point at the cell:** `'#' isn't a cell`, `'5' is past the end of this map's tiles, which has 3`,
+  `row 4 of this map is 9 cells wide, but row 1 is 10`, or `a map's tiles are all one size, but tile 2 is 8×16 and
+  tile 0 is 8×8`.
+
+The [maze](examples/maze.kiln) example is a 39×27 maze with coins to pick up and a door that opens when they're all
+gone, and a slime that finds its own way through it when the keys are left alone.
+
 ### Sound
 
 ```rust
@@ -1267,6 +1316,7 @@ source ──lex──▶ tokens ──parse──▶ AST ──check──▶ t
 | [`src/prelude.js`](src/prelude.js) | The standard library, in Kiln |
 | [`src/sprites.js`](src/sprites.js) | Sprite literals: the default palette, reading the rows, and writing them back for the pixel editor |
 | [`src/tunes.js`](src/tunes.js) | Tune literals: note names, reading the voices, and writing them back for the piano roll |
+| [`src/maps.js`](src/maps.js) | Tilemap literals: reading the cells, and writing them back for the map editor |
 | [`src/runtime.js`](src/runtime.js) | Host imports, readable trap messages, framebuffer to RGBA, sound events, carrying state over to a new version, saves |
 | [`src/debug.js`](src/debug.js) | Running a frame up to a stop and reading the variables there, for the debugger (the exported player leaves it out) |
 | [`src/sound.js`](src/sound.js), [`src/synth.js`](src/synth.js) | The sound spec, and an offline synth with a WAV encoder |
@@ -1365,6 +1415,11 @@ A few details I enjoyed:
   needs nothing remembered per tune. A frame that comes after a gap starts from now rather than playing what it
   missed, and the stretch travels with the program's state through live edits and rewinding. Programs without tunes
   don't get any of this: like the sprite helpers, it's dead code they never call.
+- **A live edit keeps what the program did to a map, unless the map itself changed.** Each map's place in the cells
+  array, and a hash of its cells as written, go in the state manifest. The new version's maps are paired with the
+  old ones by that hash first and by their order second, so adding a map above another still finds it. A pair whose
+  cells are written the same keeps the running program's cells, coins picked up and all, and a `Tilemap` held in a
+  global or an array follows its map to its new place. An edited map starts as the code now has it.
 - **Watching a global needs no new build.** The worker reads the exported globals that hold the watched ones before
   and after each live frame, so watching costs a frame a few reads. When a frame changed one, stepping through it
   compares them again at every step, call and return, and stops at the first step after a change, naming the global,
@@ -1475,7 +1530,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 445 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger, breakpoints and watched globals, sprites, tunes, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 456 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger, breakpoints and watched globals, sprites, tunes, tilemaps, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -1500,6 +1555,9 @@ pauses the program only if it leaves a watched global changed: one that changes 
 can't be rotated or given another palette while the program runs (`draw_color` is the one recoloring), and the pixel
 editor waits for a sprite whose palette is a name until the code compiles. A tune's voices share one volume, its notes
 can't slide or have their own loudness, and a step is always half a beat (write twice the tempo for sixteenths).
+A map's tiles are drawn at their own size, and a map can't grow while the program runs; between them, a program's
+maps hold at most 65,536 cells. The map editor needs a compile to know a map's tiles, so a map whose tiles have never
+compiled shows as plain text.
 
 ## License
 

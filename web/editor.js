@@ -5,11 +5,13 @@
 // declaration, F2 renames it everywhere), and a list of the names that can
 // go where you're typing (Ctrl+Space opens it). With the caret in a
 // sprite(`...`) literal, a pixel editor opens over the code (see
-// spriteedit.js), and in a tune(`...`) literal a piano roll (tuneedit.js).
+// spriteedit.js), in a tune(`...`) literal a piano roll (tuneedit.js), and
+// in a tilemap(`...`, tiles) literal a map editor (mapedit.js).
 
-import { highlightKiln, escapeHtml, findSprites, findTunes } from './highlight.js';
+import { highlightKiln, escapeHtml, findSprites, findTunes, findMaps } from './highlight.js';
 import { createSpriteEditor } from './spriteedit.js';
 import { createTuneEditor } from './tuneedit.js';
+import { createMapEditor } from './mapedit.js';
 import { PALETTE } from '../src/sprites.js';
 import { DEFAULT_BPM } from '../src/tunes.js';
 import { completions, signatureAt } from './complete.js';
@@ -41,12 +43,14 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints, s
   let debugValues = null; // while stopped: where each variable is declared -> its value there
   const debugBar = root.querySelector('.debug-line');
   let lastValue = '';
-  // Sprites and tunes: the literals in the code, with their colors or tempo,
-  // and the one the pixel editor or the piano roll shows.
+  // Sprites, tunes and maps: the literals in the code, with their colors,
+  // tempo or tiles, and the one the pixel editor, piano roll or map editor shows.
   let sprites = [];
   let tunes = [];
+  let maps = [];
   let compiledSprites = null; // { list, source }: what the last compile found, for palettes given by name
   let compiledTunes = null; // the same for tempos given by name
+  let compiledMaps = null; // and for the tiles of maps, which only the compiler knows
   let litShown = null; // where the call of the literal in the open panel starts
   let litDismissed = null; // the literal whose panel was closed: not again until the caret leaves it
   const litEdit = (list) => (text) => {
@@ -63,7 +67,8 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints, s
   };
   const spriteEd = createSpriteEditor(root.querySelector('.code'), { onEdit: litEdit(() => sprites), onClose: litClose });
   const tuneEd = createTuneEditor(root.querySelector('.code'), { onEdit: litEdit(() => tunes), onClose: litClose, sound });
-  const panels = [spriteEd, tuneEd];
+  const mapEd = createMapEditor(root.querySelector('.code'), { onEdit: litEdit(() => maps), onClose: litClose });
+  const panels = [spriteEd, tuneEd, mapEd];
   const closePanels = () => panels.forEach((p) => p.open && p.hide());
 
   /** The colors of each sprite literal: written after it, the default ones, or (by name) from the last compile. */
@@ -92,19 +97,32 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints, s
     return found;
   }
 
-  /** Open the pixel editor or piano roll on the literal the caret is in, or close it when the caret leaves. */
+  /** The tiles of each map literal, from the last compile: where it starts, or (code changed since) its place in the list. */
+  function findMapTiles() {
+    const found = findMaps(ta.value);
+    const known = compiledMaps?.list ?? [];
+    found.forEach((m, i) => {
+      if (compiledMaps?.source === ta.value) m.tiles = known.find((k) => k.start === m.start - 1)?.tiles ?? null;
+      else m.tiles = known.length === found.length ? known[i].tiles : null;
+    });
+    return found;
+  }
+
+  /** Open the pixel editor, piano roll or map editor on the literal the caret is in, or close it when the caret leaves. */
   function updateLiteralEditor() {
     if (document.activeElement !== ta && !panels.some((p) => p.open)) return;
     if (panels.some((p) => p.busy)) return;
     const at = ta.selectionStart;
-    const inside = (x) => x.closed && at >= x.start && at <= x.end;
     const caret = ta.selectionStart === ta.selectionEnd;
-    const sp = caret ? sprites.find(inside) : null;
-    const tn = caret && !sp ? tunes.find(inside) : null;
-    const s = sp ?? tn;
-    const ed = sp ? spriteEd : tuneEd;
+    // the caret in a literal, or all of its text selected, as an undo of a panel's edit leaves it
+    const inside = (x) => x.closed && (caret ? at >= x.start && at <= x.end : at === x.start && ta.selectionEnd === x.end);
+    const sp = sprites.find(inside);
+    const tn = sp ? null : tunes.find(inside);
+    const mp = sp || tn ? null : maps.find(inside);
+    const s = sp ?? tn ?? mp;
+    const ed = sp ? spriteEd : tn ? tuneEd : mapEd;
     if (litDismissed !== null && s?.call !== litDismissed) litDismissed = null;
-    if (!s || (sp ? !sp.palette : tn.bpm == null) || s.call === litDismissed) {
+    if (!s || (sp ? !sp.palette : tn ? tn.bpm == null : !mp.tiles) || s.call === litDismissed) {
       if (document.activeElement === ta) closePanels();
       litShown = null;
       return;
@@ -119,14 +137,19 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints, s
     const lines = ta.value.slice(lineStartOf(s.call), s.end + 2).split('\n');
     const right = metrics.padL + Math.max(...lines.map((l) => l.length)) * metrics.charW - ta.scrollLeft;
     const below = metrics.padT + (line + text.split('\n').length) * metrics.lineH - ta.scrollTop + 4;
-    const shown = sp ? spriteEd.show(text, sp.palette, top, { below, right }) : tuneEd.show(text, tn.bpm, top, { below, right, key: s.call });
+    const shown = sp
+      ? spriteEd.show(text, sp.palette, top, { below, right })
+      : tn
+        ? tuneEd.show(text, tn.bpm, top, { below, right, key: s.call })
+        : mapEd.show(text, mp.tiles, top, { below, right, key: s.call });
     litShown = shown ? s.call : null;
   }
 
   function render() {
     sprites = findSpriteColors();
     tunes = findTuneTempos();
-    code.innerHTML = highlightKiln(ta.value, linkMark ? [...marks, ...useMarks, linkMark] : [...marks, ...useMarks], sprites, tunes) + '\n';
+    maps = findMapTiles();
+    code.innerHTML = highlightKiln(ta.value, linkMark ? [...marks, ...useMarks, linkMark] : [...marks, ...useMarks], sprites, tunes, maps) + '\n';
     const n = ta.value.split('\n').length;
     if (n !== lineCount || errorLines.size || gutter.querySelector('.bad')) {
       lineCount = n;
@@ -823,7 +846,7 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints, s
       ta.value = v;
       lastValue = v;
       closePanels();
-      litShown = litDismissed = compiledSprites = compiledTunes = null;
+      litShown = litDismissed = compiledSprites = compiledTunes = compiledMaps = null;
       breakpoints = new Set();
       debugLine = null;
       ta.scrollTop = 0;
@@ -848,6 +871,14 @@ export function createEditor(root, { onChange, onRun, onRename, onBreakpoints, s
       if (!list) return;
       compiledTunes = { list, source };
       if (tunes.some((t) => t.bpm === null)) render();
+    },
+    /** And about the map literals: [{ start, tiles }] in `source`. */
+    setMaps(list, source) {
+      if (!list) return;
+      const was = compiledMaps;
+      compiledMaps = { list, source };
+      // their cells take their tiles' colors, so draw again when those could have changed
+      if (maps.length && (maps.some((m) => !m.tiles) || was?.list !== list)) render();
     },
     /** heat: Map of line -> 0..1, or null to clear it. */
     setHeat(h) {

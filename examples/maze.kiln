@@ -1,0 +1,310 @@
+// MAZE: pick up every coin, and the door at the bottom right opens. The
+// arrows move; left alone, the slime finds its own way.
+//
+// The level is the tilemap(`...`) below, drawn in the code a cell per
+// character: 0 is floor, 1 wall, 2 a coin, 3 the door, 4 the open door (the
+// TILES, in order). In the playground, put the caret inside it and a map
+// editor opens: paint walls and coins, and the maze changes while it runs.
+
+let FLOOR_TILE = sprite(`
+  00000000
+  00000000
+  00100000
+  00000000
+  00000000
+  00000010
+  00000000
+  00000000
+`);
+let WALL_TILE = sprite(`
+  bbbbbbba
+  bbbbbbba
+  bbbbbbba
+  aaaaaaaa
+  bbbabbbb
+  bbbabbbb
+  bbbabbbb
+  aaaaaaaa
+`);
+let COIN_TILE = sprite(`
+  00000000
+  00677600
+  06737760
+  06377760
+  06777760
+  06777760
+  00677600
+  00000000
+`);
+let DOOR_TILE = sprite(`
+  44444444
+  46646664
+  46646664
+  46646674
+  46646664
+  46646664
+  46646664
+  44444444
+`);
+let OPEN_TILE = sprite(`
+  44444444
+  40000004
+  40000004
+  40000004
+  40000004
+  40000004
+  40000004
+  44444444
+`);
+let TILES = [FLOOR_TILE, WALL_TILE, COIN_TILE, DOOR_TILE, OPEN_TILE];
+const FLOOR = 0;
+const WALL = 1;
+const COIN = 2;
+const DOOR = 3;
+const OPEN = 4;
+
+let MAP = tilemap(`
+  111111111111111111111111111111111111111
+  101200000002100000000000001000120000121
+  101110101011101111111110101010111012101
+  100010102000000000001000101010000210001
+  111010111111111111100011101011111111101
+  121012100010000002101010001000121000001
+  121011101010111210101010111110101011111
+  101000001000100000121010000000100010001
+  101101111111101111111011111111121010101
+  100000000012120010000010000002101000101
+  101111111010111010111110111111101010101
+  100000001000121000000000100000001000101
+  101111101110101100000000101111111111101
+  121000001210100020000000001000000000001
+  111211111010101100000001111011111010101
+  100010000010001000000000000010001012001
+  101110111111101011101111101010101011101
+  101000100000000002101000001010101000101
+  101011101111111111101211111010101010001
+  101010000002120010001000200012100010121
+  101010111101101010111011121111101010111
+  101000021000101010100000102000001210001
+  101111111010101010101110111111101111101
+  100010000000001000101210100000000000001
+  101010111111111111101010101111111111101
+  100000000000000002001000001200000000003
+  111111111111111111111111111111111111111
+`, TILES);
+
+let SLIME = sprite(`
+  ...99...
+  ..9999..
+  .939939.
+  .909909.
+  99999999
+  98999989
+  99999999
+  .9.99.9.
+`);
+let FANFARE = tune(`square: C5 E5 G5 C6 - - . .`, 300);
+
+const LEFT = 4; // where the map is drawn
+const TOP = 20;
+const SPEED = 7.0; // cells a second
+let DX = [1, 0, -1, 0];
+let DY = [0, 1, 0, -1];
+let KEYS = [KEY_RIGHT, KEY_DOWN, KEY_LEFT, KEY_UP];
+
+var cx = 0; // the cell the slime is in, or leaving
+var cy = 0;
+var mx = 0; // the way it's moving, and how far to the next cell
+var my = 0;
+var moved = 0.0;
+var autopilot = true;
+var started = 0.0;
+var opened_at = -1.0; // when the door opened
+var escaped_at = -1.0;
+var best = 0;
+var last_t = 0.0;
+var was_down: [bool; 4];
+// the autopilot's search, big enough for the biggest map
+var came: [int; 128 * 128];
+var queue: [int; 128 * 128];
+
+fn restart(t: float) {
+  MAP.reset();
+  // start on the first floor cell, reading the map like a page
+  cx = 1;
+  cy = 1;
+  find: for j in 0..MAP.h {
+    for i in 0..MAP.w {
+      if MAP.tile(i, j) == FLOOR {
+        cx = i;
+        cy = j;
+        break find;
+      }
+    }
+  }
+  mx = 0;
+  my = 0;
+  moved = 0.0;
+  started = t;
+  opened_at = -1.0;
+  escaped_at = -1.0;
+}
+
+fn main() {
+  restart(0.0);
+}
+
+fn open(x: int, y: int) -> bool {
+  let v = MAP.tile(x, y);
+  return v == FLOOR || v == COIN || v == OPEN;
+}
+
+// the autopilot: the first step on the shortest way to a coin, or out
+fn next_step() -> (int, int) {
+  let w = MAP.w;
+  for k in 0..w * MAP.h { came[k] = -1; }
+  let start = cy * w + cx;
+  came[start] = start;
+  queue[0] = start;
+  var head = 0;
+  var tail = 1;
+  while head < tail {
+    let k = queue[head];
+    head += 1;
+    let v = MAP.tile(k % w, k / w);
+    if k != start && (v == COIN || v == OPEN) {
+      var s = k;
+      while came[s] != start { s = came[s]; }
+      return (s % w - cx, s / w - cy);
+    }
+    for d in 0..4 {
+      let x = k % w + DX[d];
+      let y = k / w + DY[d];
+      if open(x, y) && came[y * w + x] < 0 {
+        came[y * w + x] = k;
+        queue[tail] = y * w + x;
+        tail += 1;
+      }
+    }
+  }
+  return (0, 0);
+}
+
+// true on the frame a key goes down
+fn pressed(i: int, down: bool) -> bool {
+  let fresh = down && !was_down[i];
+  was_down[i] = down;
+  return fresh;
+}
+
+// the way the arrows point, if any is down
+fn wanted(t: float) -> (int, int) {
+  var dx = 0;
+  var dy = 0;
+  for d in 0..4 {
+    let down = key_down(KEYS[d]);
+    if pressed(d, down) && autopilot {
+      // the first arrow hands over the controls, with the level as it was
+      autopilot = false;
+      restart(t);
+    }
+    if down {
+      dx = DX[d];
+      dy = DY[d];
+    }
+  }
+  return (dx, dy);
+}
+
+// in a cell: go where the arrows (or the autopilot) say, if it's open
+fn choose(wx: int, wy: int) {
+  let (dx, dy) = autopilot ? next_step() : (wx, wy);
+  let go = (dx != 0 || dy != 0) && open(cx + dx, cy + dy);
+  mx = go ? dx : 0;
+  my = go ? dy : 0;
+}
+
+fn step(t: float, dt: float) {
+  let (wx, wy) = wanted(t);
+  if escaped_at >= 0.0 { return; }
+  if mx == 0 && my == 0 {
+    choose(wx, wy);
+    return;
+  }
+  // turning back is allowed halfway between cells
+  if !autopilot && wx == -mx && wy == -my && (wx != 0 || wy != 0) {
+    cx += mx;
+    cy += my;
+    mx = wx;
+    my = wy;
+    moved = 1.0 - moved;
+  }
+  moved += SPEED * dt;
+  if moved < 1.0 { return; }
+  cx += mx;
+  cy += my;
+  moved = 0.0;
+  arrive(t);
+  if escaped_at < 0.0 { choose(wx, wy); }
+}
+
+fn arrive(t: float) {
+  // what's under the middle of the slime, counted in pixels
+  let v = MAP.tile_at(cx * MAP.tw + MAP.tw / 2, cy * MAP.th + MAP.th / 2);
+  if v == COIN {
+    MAP.set(cx, cy, FLOOR);
+    sound(WAVE_SQUARE, 988.0, 1976.0, 0.06, autopilot ? 0.08 : 0.25);
+    if MAP.count(COIN) == 0 {
+      // every coin: open the doors
+      for j in 0..MAP.h {
+        for i in 0..MAP.w {
+          if MAP.tile(i, j) == DOOR { MAP.set(i, j, OPEN); }
+        }
+      }
+      opened_at = t;
+    }
+  } else if v == OPEN {
+    escaped_at = t;
+    let secs = (t - started) as int;
+    if !autopilot && (best == 0 || secs < best) { best = secs; }
+    sound(WAVE_TRIANGLE, 440.0, 1760.0, 0.4, autopilot ? 0.1 : 0.3);
+  }
+}
+
+fn frame(t: float) {
+  let dt = clamp(t - last_t, 0.0, 0.05);
+  last_t = t;
+  step(t, dt);
+  if escaped_at >= 0.0 && t - escaped_at > 3.0 { restart(t); }
+  if opened_at >= 0.0 { FANFARE.play(opened_at, autopilot ? 0.1 : 0.3); }
+
+  clear(0x0c0b12);
+  MAP.draw(LEFT, TOP);
+  let bob = fract(t * 4.0) < 0.5 ? 0 : 1;
+  let x = LEFT + ((cx as float + mx as float * moved) * MAP.tw as float) as int;
+  let y = TOP + ((cy as float + my as float * moved) * MAP.th as float) as int;
+  SLIME.draw(x, y - bob);
+
+  let left = MAP.count(COIN);
+  if left > 0 {
+    text(4, 6, "COINS", 0xf7d548);
+    number(34, 6, left, 0xffffff);
+  } else if fract(t * 2.0) < 0.5 || escaped_at >= 0.0 {
+    text(4, 6, "DOOR OPEN", 0x63c552);
+  }
+  if autopilot {
+    text(84, 6, "AUTOPILOT: PRESS AN ARROW", 0x6b8f5e);
+  } else {
+    text(120, 6, "TIME", 0x9a94a6);
+    number(148, 6, ((escaped_at >= 0.0 ? escaped_at : t) - started) as int, 0xffffff);
+  }
+  if best > 0 {
+    text(WIDTH - 60, 6, "BEST", 0x9a94a6);
+    number(WIDTH - 32, 6, best, 0xffffff);
+  }
+  if escaped_at >= 0.0 {
+    let s = "OUT!";
+    rect(0, 108, WIDTH, 26, 0x14121c);
+    text_big((WIDTH - text_width(s) * 2) / 2, 113, s, 2, 0xf7d548);
+  }
+}

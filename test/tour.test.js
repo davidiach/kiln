@@ -96,6 +96,11 @@ const ALTERNATIVES = {
     ),
   ],
   tunes: [LESSONS.find((l) => l.id === 'tunes').code.replace('C5 D5 .  C5', 'C5 D5 E5 -')],
+  maps: [
+    // coins in a row, and the empty cells written over the walls' middle
+    LESSONS.find((l) => l.id === 'maps').code.replace('0..1.......1..0', '0.11.1.1.1.1..0'),
+    LESSONS.find((l) => l.id === 'maps').code.replace('0.....000.....0', '0..1111111111.0'),
+  ],
   slices: [
     LESSONS.find((l) => l.id === 'slices').code.replace('  chart(scores, 20, 0x4da6ff);\n', '  chart(scores, 20, 0x4da6ff);\n  chart(scores[4..=7], 180, 0xffa500);\n'),
     LESSONS.find((l) => l.id === 'slices').code.replace('  chart(scores, 20, 0x4da6ff);\n', '  chart(scores[..4], 20, 0x4da6ff);\n  chart(scores[len(scores) - 4..len(scores)], 180, 0xff8800);\n'),

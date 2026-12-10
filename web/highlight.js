@@ -1,6 +1,23 @@
 // Syntax highlighting for Kiln source and WAT listings, producing HTML.
 
 import { tuneWords } from '../src/tunes.js';
+import { CELLS } from '../src/maps.js';
+
+/** The average color of a tile's pixels, to show its cells in the code. */
+function averageColor({ colors }) {
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let n = 0;
+  for (const c of colors) {
+    if (c < 0) continue;
+    r += (c >> 16) & 255;
+    g += (c >> 8) & 255;
+    b += c & 255;
+    n++;
+  }
+  return n ? (Math.round(r / n) << 16) | (Math.round(g / n) << 8) | Math.round(b / n) : 0x808080;
+}
 
 const KEYWORDS = new Set(['fn', 'let', 'var', 'const', 'if', 'else', 'while', 'for', 'in', 'break', 'continue', 'return', 'true', 'false', 'as', 'export', 'struct', 'enum', 'impl', 'match', 'self']);
 const TYPES = new Set(['int', 'float', 'bool', 'str', 'f32x4', 'i32x4', 'boolx4', 'f64x2', 'boolx2']);
@@ -16,12 +33,7 @@ export const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
  */
 export function findSprites(src) {
   const out = [];
-  const toks = kilnTokens(src).filter(([, , cls]) => cls !== '' && cls !== 'c');
-  for (let k = 2; k < toks.length; k++) {
-    const [a, b, cls] = toks[k];
-    if (cls !== 's' || src[a] !== '`' || src.slice(toks[k - 1][0], toks[k - 1][1]) !== '(' || src.slice(toks[k - 2][0], toks[k - 2][1]) !== 'sprite') continue;
-    const closed = b - a >= 2 && src[b - 1] === '`';
-    const sprite = { start: a + 1, end: closed ? b - 1 : b, closed, call: toks[k - 2][0] };
+  for (const { sprite, b } of literalsOf(src, 'sprite')) {
     const m = /^\s*,\s*\[([^\]]*)\]\s*\)/.exec(src.slice(b));
     if (m) {
       const colors = m[1].split(',').map((x) => x.trim()).filter(Boolean);
@@ -32,6 +44,28 @@ export function findSprites(src) {
   return out;
 }
 
+/** The backtick literals passed first to calls of `name`: { start, end, closed, call } and where the token ends. */
+function literalsOf(src, name) {
+  const out = [];
+  const toks = kilnTokens(src).filter(([, , cls]) => cls !== '' && cls !== 'c');
+  for (let k = 2; k < toks.length; k++) {
+    const [a, b, cls] = toks[k];
+    if (cls !== 's' || src[a] !== '`' || src.slice(toks[k - 1][0], toks[k - 1][1]) !== '(' || src.slice(toks[k - 2][0], toks[k - 2][1]) !== name) continue;
+    const closed = b - a >= 2 && src[b - 1] === '`';
+    out.push({ sprite: { start: a + 1, end: closed ? b - 1 : b, closed, call: toks[k - 2][0] }, b });
+  }
+  return out;
+}
+
+/**
+ * The tilemap(`...`, tiles) literals in Kiln source, like findSprites:
+ * where each one's text is and whether it's closed. Their tiles come from
+ * the compiler.
+ */
+export function findMaps(src) {
+  return literalsOf(src, 'tilemap').map(({ sprite }) => sprite);
+}
+
 /**
  * The tune(`...`) literals in Kiln source, like findSprites: where each one's
  * text is, whether it's closed, and its tempo if a number is written after
@@ -39,12 +73,7 @@ export function findSprites(src) {
  */
 export function findTunes(src) {
   const out = [];
-  const toks = kilnTokens(src).filter(([, , cls]) => cls !== '' && cls !== 'c');
-  for (let k = 2; k < toks.length; k++) {
-    const [a, b, cls] = toks[k];
-    if (cls !== 's' || src[a] !== '`' || src.slice(toks[k - 1][0], toks[k - 1][1]) !== '(' || src.slice(toks[k - 2][0], toks[k - 2][1]) !== 'tune') continue;
-    const closed = b - a >= 2 && src[b - 1] === '`';
-    const tune = { start: a + 1, end: closed ? b - 1 : b, closed, call: toks[k - 2][0] };
+  for (const { sprite: tune, b } of literalsOf(src, 'tune')) {
     const m = /^\s*,\s*(\d[\d_]*(?:\.\d[\d_]*)?)\s*\)/.exec(src.slice(b));
     if (m) tune.bpm = Number(m[1].replaceAll('_', ''));
     else if (/^\s*,/.test(src.slice(b))) tune.bpm = null;
@@ -86,7 +115,7 @@ function kilnTokens(src) {
  * classes: "err" (a compile error's wavy underline) unless a third element
  * names others, like [start, end, 'use def'].
  */
-export function highlightKiln(src, marks = [], sprites = [], tunes = []) {
+export function highlightKiln(src, marks = [], sprites = [], tunes = [], maps = []) {
   const bounds = new Set();
   for (const [a, b] of marks) {
     bounds.add(a);
@@ -97,6 +126,8 @@ export function highlightKiln(src, marks = [], sprites = [], tunes = []) {
   // a sprite's pixels in their colors: [start, end, 'px dark', '--px:#f08c2c']
   const runs = [];
   const pixels = new Map(sprites.filter((s) => s.palette).map((s) => [s.start - 1, s]));
+  // a map's cells in the colors of their tiles, as if they were pixels
+  for (const m of maps) if (m.tiles) pixels.set(m.start - 1, { ...m, palette: m.tiles.map(averageColor), digits: CELLS });
   // and a tune's notes in a hue for each of the 12 (a held note in its note's)
   const music = new Map(tunes.map((t) => [t.start - 1, t]));
   for (const run of kilnTokens(src)) {
@@ -125,7 +156,7 @@ export function highlightKiln(src, marks = [], sprites = [], tunes = []) {
     }
     runs.push([run[0], sp.start, 's']);
     for (let i = sp.start; i < sp.end; i++) {
-      const d = '0123456789abcdef'.indexOf(src[i].toLowerCase());
+      const d = (sp.digits ?? '0123456789abcdef').indexOf(src[i].toLowerCase());
       const c = sp.palette[d];
       runs.push(d >= 0 && c !== undefined ? [i, i + 1, `px ${inkOn(c)}`, `--px:${hex6(c)}`] : [i, i + 1, src[i] === '.' ? 'px-none' : 's']);
     }
