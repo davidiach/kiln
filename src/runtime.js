@@ -738,6 +738,28 @@ function memoryReader(inst) {
   return { view, text, fnName, read };
 }
 
+/**
+ * Watching some of a program's own globals for changes (needs { exportState: true }).
+ * sample() reads their plain values, cheaply enough to call between any two
+ * statements; changed(a, b) is the first global whose values differ between
+ * two samples (-1: none); text(i, sample) shows global i as it was then.
+ * Vector parts aren't compared.
+ */
+export function globalWatcher(inst, names) {
+  const st = inst.compiled.state;
+  const gs = (st?.globals ?? []).filter((g) => g.origin === 'user' && names.includes(g.name));
+  const leaves = gs.map((g) => g.exports.map((e) => (e === null ? null : inst.exports[e])));
+  const sample = () => leaves.map((ls) => ls.map((e) => e?.value));
+  const changed = (a, b) => a.findIndex((vs, i) => vs.some((v, k) => !Object.is(v, b[i][k])));
+  const text = (i, values) => {
+    const g = gs[i];
+    const { text: str, fnName } = memoryReader(inst);
+    const ls = leavesOf(g.type);
+    const value = decode(g.type, (k) => (g.v128[k] !== null ? new Uint8Array(16) : ls[k] === 'str' ? str(values[i][k]) : isFnTypeName(ls[k]) ? fnName(values[i][k]) : values[i][k]));
+    return show(g.type, value, st.arrays);
+  };
+  return { names: gs.map((g) => g.name), sample, changed, text };
+}
 
 /**
  * A snapshot of a program's own globals and arrays, for display: each with
@@ -760,7 +782,8 @@ export function inspectState(inst, { items = 8 } = {}) {
       return leaves[i] === 'str' ? text(e.value) : isFnTypeName(leaves[i]) ? fnName(e.value) : e.value;
     };
     const value = decode(g.type, get);
-    const entry = { name: g.name, kind: 'global', type: typeName(g.type), value: show(g.type, value, st.arrays), editable: false };
+    // watchable: globalWatcher can see it change (it can't read vector lanes)
+    const entry = { name: g.name, kind: 'global', type: typeName(g.type), value: show(g.type, value, st.arrays), editable: false, watchable: g.v128.some((s) => s === null) };
     if (['int', 'float', 'bool'].includes(g.type)) {
       entry.editable = true;
       entry.exact = g.type === 'bool' ? (value ? 'true' : 'false') : formatFloat(value).replace(/\.0$/, g.type === 'int' ? '' : '.0');

@@ -582,6 +582,12 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .vars .ty { color: var(--muted); width: 9.5em; padding-left: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vars .changed { animation: changed 0.8s ease-out; }
 .vars .none { color: var(--muted); font-family: var(--sans); }
+.vars .watch { width: 18px; height: 18px; margin: 0 4px 0 -2px; padding: 1px; vertical-align: -4px; border: 0; border-radius: 4px; background: none; color: var(--muted); opacity: 0.35; cursor: pointer; }
+.vars .watch svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+.vars tr:hover .watch, .vars .watch:focus-visible { opacity: 0.8; }
+.vars .watch[aria-pressed='true'] { opacity: 1; color: var(--dbg); }
+.vars .watch[aria-pressed='true'] svg circle { fill: currentColor; }
+.debug-where .link { font: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .profile { padding: 6px 12px 12px; font-size: 13px; }
 .prof-note { margin: 4px 0 4px; color: var(--muted); }
 .prof-fns { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; }

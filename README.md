@@ -235,6 +235,11 @@ and opens stepping right there, with the frames before still there to rewind thr
 in `draw()`, but only when the snake moves on a line in `step()`, and never on the game-over screen's lines while the
 autopilot plays. Resume goes on until the next frame that reaches a breakpoint; clear them to let it run.
 
+A global can pause it too: click the eye next to it in the State tab, and the first frame that changes it pauses the
+program and steps right after the statement that did, saying what it was and what it became. In Snake, watching
+`score` stops in `step()`, right after `score += 1;`, the next time the snake eats. **F8** goes on to the next change
+in the same frame, and **Shift+F8** back to the one before.
+
 Stepping never changes the program: each step runs the frame again from where it started, up to the next stop. So
 going back is as easy as going on: **Shift+F10** steps back to the line before (skipping over calls, like F10 the
 other way), and **Shift+F8** goes back to the previous breakpoint. You can step through the same frame as often as
@@ -1232,6 +1237,10 @@ A few details I enjoyed:
   frame, so the playground can step through it up to the breakpoint. Setting or clearing one swaps in a new build of
   the same program: it carries on from a save of the old one, so the saves of earlier frames still fit it and the
   history to rewind through stays.
+- **Watching a global needs no new build.** The worker reads the exported globals that hold the watched ones before
+  and after each live frame, so watching costs a frame a few reads. When a frame changed one, stepping through it
+  compares them again at every step, call and return, and stops at the first step after a change, naming the global,
+  its value before and after, and the line and function that were running when it changed.
 - **Exhaustiveness is the usefulness algorithm.** The checker turns patterns into trees of constructors (variants,
   structs, int intervals) and asks, arm by arm, whether an arm is *useful*: whether it matches some value no arm
   above it does (Maranget, *Warnings for pattern matching*, 2007). It specializes the rows by each constructor and
@@ -1338,7 +1347,7 @@ Here's `fib` as the compiler emits it (from the playground's WebAssembly tab):
 ## Development
 
 ```sh
-npm test           # 414 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger and breakpoints, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
+npm test           # 420 tests: language semantics, labeled loops, structs, enums and match, nested patterns, if let, let chains and let-else, generics, tuples, hovers, go to definition, rename, completion, signature help, quick fixes, formatting, slices, function values, functions written as values, methods, operators, inlining, bounds-check removal, SIMD, locals, source maps, sound, live edits and the State tab, the profiler, rewinding, the debugger, breakpoints and watched globals, GIF recording, exported pages, touch controls, the tour's lessons, errors, runtime traps, examples, the build
 npm run build      # dist/index.html
 npm run serve      # build + serve on :8000
 ```
@@ -1358,7 +1367,8 @@ checked once something uses it. Tuples have no methods or operator methods of th
 maps are per statement too, not per expression. Live edits match state by name, so renaming a global resets it. The
 formatter keeps your line breaks: it doesn't wrap long lines or join short ones. The debugger steps through
 `frame()`; it can't stop `main()` or `audio()`, stop a frame while it runs (it pauses after it, then runs it again up
-to the breakpoint), or change a local.
+to the breakpoint), or change a local. Only globals can be watched, not arrays or the lanes of a vector, and a frame
+pauses the program only if it leaves a watched global changed: one that changes it and puts it back runs on.
 
 ## License
 

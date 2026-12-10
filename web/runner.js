@@ -39,8 +39,10 @@ export class Runner {
     this.onTimeline = onTimeline;
     // Stepping through the frame shown, while paused: where each step stopped.
     this.onDebug = onDebug;
-    // A frame of a build with breakpoints ran one of their lines: it pauses after that frame.
+    // A frame of a build with breakpoints ran one of their lines ({ line }), or a frame
+    // changed a global in `watched` ({ watch: name }): it pauses after that frame.
     this.onBreak = onBreak;
+    this.watched = [];
     this.hostOptions = hostOptions; // for createHost(), when the program runs on this thread
     this.paused = false;
     this.timeline = null;
@@ -353,7 +355,7 @@ export class Runner {
       if (peek) this.lastSnapshot = now;
       const profile = this.wantProfile && now - this.lastProfile > 500;
       if (profile) this.lastProfile = now;
-      this.send({ type: 'frame', t: this.now(), input: this.inputMessage(), peek, pokes: this.pokes.splice(0), profile }, FRAME_LIMIT_MS);
+      this.send({ type: 'frame', t: this.now(), input: this.inputMessage(), peek, pokes: this.pokes.splice(0), profile, watch: this.watched }, FRAME_LIMIT_MS);
     }
   }
 

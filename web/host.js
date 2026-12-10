@@ -1,7 +1,7 @@
 // Runs a compiled Kiln program and reports back through `post`.
 // Used inside a Web Worker, or directly on the main thread as a fallback.
 
-import { instantiate, explainError, transferState, inspectState, pokeState, takeProfile, seededRandom, saveState, loadState } from '../src/runtime.js';
+import { instantiate, explainError, transferState, inspectState, pokeState, takeProfile, seededRandom, saveState, loadState, globalWatcher } from '../src/runtime.js';
 import { MAX_SOUNDS_PER_FRAME } from '../src/sound.js';
 
 const MAX_LINES = 400;
@@ -36,12 +36,19 @@ export function createHost(post, { debugFrame = null } = {}) {
   const random = seededRandom((Math.random() * 2 ** 32) | 0);
   let replaying = false; // frames run again while rewinding print and play nothing
   // Breakpoints, in a build with { breaks }: the first line with one that the
-  // frame running live reached. The frame runs to its end, and the runner
+  // frame running live reached ({ line }), or else a watched global the frame
+  // changed ({ watch: name }). The frame runs to its end, and the runner
   // pauses after it, so it can be stepped through up to there.
   let inFrame = false;
   let hit = null;
   const onBreak = (line) => {
-    if (inFrame && !replaying) hit ??= line;
+    if (inFrame && !replaying) hit ??= { line };
+  };
+  let watching = null; // { inst, key, watcher }
+  const watcherFor = (names) => {
+    const key = names.join('\n');
+    if (watching?.inst !== inst || watching.key !== key) watching = { inst, key, watcher: globalWatcher(inst, names) };
+    return watching.watcher;
   };
 
   /** The next chunk of the program's audio: up to AUDIO_LEAD ahead of `t`. */
@@ -256,7 +263,7 @@ export function createHost(post, { debugFrame = null } = {}) {
     try {
       const stop = run(msg.goal);
       // stepping back: find the step, then run up to it (or to the first, if there's none before)
-      return stop.back === undefined ? stop : run({ after: Math.max(stop.back - 1, 0), depth: Infinity });
+      return stop.back === undefined ? stop : run({ after: Math.max(stop.back - 1, 0), depth: Infinity, watch: msg.goal.watch });
     } finally {
       replaying = false;
       Object.assign(input, live.input);
@@ -299,12 +306,16 @@ export function createHost(post, { debugFrame = null } = {}) {
           const pokes = msg.pokes ?? [];
           const pokeErrors = pokes.map((p) => pokeState(inst, p.name, p.value)).filter(Boolean);
           hit = null;
+          const watcher = msg.watch?.length ? watcherFor(msg.watch) : null;
+          const before = watcher?.sample();
           inFrame = true;
           try {
             inst.frame(msg.t);
           } finally {
             inFrame = false;
           }
+          const changed = watcher ? watcher.changed(before, watcher.sample()) : -1;
+          if (changed >= 0) hit ??= { watch: watcher.names[changed] };
           const px = pixels();
           const audio = audioChunk(msg.t);
           addProfile(); // the frame and the audio computed for it

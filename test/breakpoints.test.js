@@ -99,7 +99,7 @@ fn frame(t: float) {
   const send = driver();
   await send({ type: 'start', t: 0, program: programOf(build(src, [5, 8])), input: inputAt(0), seed: 1 });
   const hits = [];
-  for (let i = 1; i <= 12; i++) hits.push((await send({ type: 'frame', t: i / 60, input: inputAt(i) })).hit);
+  for (let i = 1; i <= 12; i++) hits.push((await send({ type: 'frame', t: i / 60, input: inputAt(i) })).hit?.line ?? null);
   assert.deepEqual(hits, [null, null, null, null, 5, null, 8, null, null, 5, null, null]);
   // frames run again while rewinding don't
   await send({ type: 'pause' });
@@ -121,7 +121,7 @@ test('new breakpoints go into the running program without losing its history', a
   const swapped = await send({ type: 'swap', t: 40 / 60, program: programOf(build(src, [line])), input: inputAt(40), keep: true });
   assert.equal(swapped.at.first, 0, 'the history is still there');
   const next = await send({ type: 'frame', t: 41 / 60, input: inputAt(41) });
-  assert.equal(next.hit, line);
+  assert.deepEqual(next.hit, { line });
   assert.equal(hash(next.pixels), shots[40], 'and the program carries on the same');
   // rewinding still reaches back before the swap
   await send({ type: 'pause' });

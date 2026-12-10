@@ -49,7 +49,8 @@ let runtimeError = null;
 let profileShown = null; // the Profile tab's numbers: { p: profileLines(...), main, frames }
 let quietSwap = false; // the next swap only adds or removes the profiler's counters
 let runningBuild = null; // the version the runner has: { src, profile, breaks }, to build the same program for stepping
-let pendingBreak = null; // the line of the breakpoint the program paused at, until stepping starts there
+let pendingBreak = null; // why the program paused ({ line } or { watch }), until stepping starts there
+const watched = new Set(); // globals that pause the program when a frame changes them
 let breaksTimer = 0;
 
 const editor = createEditor($('#editor'), {
@@ -103,6 +104,7 @@ function setHash(h) {
 /** Load a document (example, lesson or shared program) into the editor and run it. */
 function openDoc(doc) {
   current = doc;
+  setWatched([]);
   $('#filename').textContent = doc.filename ?? `${doc.id}.kiln`;
   editor.setValue(store.get(`kiln.draft.${doc.id}`) ?? doc.code);
   updateRevert();
@@ -119,6 +121,7 @@ function loadExample(id) {
 
 function loadCode(code, name) {
   tour.close();
+  setWatched([]);
   current = { id: 'shared', title: name, code };
   $('#example').value = '';
   $('#filename').textContent = 'shared.kiln';
@@ -258,10 +261,16 @@ function rebuildBreaks() {
   else quietSwap = false;
 }
 
-/** A frame ran a line with a breakpoint, and the runner paused after it: step through it up to there. */
-function breakHit(line) {
-  pendingBreak = line;
-  flashNote(`paused: frame reached the breakpoint on line ${line}`);
+/** A frame ran a line with a breakpoint, or changed a watched global, and the runner paused after it: step through it up to there. */
+function breakHit(hit) {
+  pendingBreak = hit;
+  flashNote(hit.watch ? `paused: frame changed ${hit.watch}` : `paused: frame reached the breakpoint on line ${hit.line}`);
+}
+
+function setWatched(names) {
+  watched.clear();
+  for (const n of names) watched.add(n);
+  runner.watched = [...watched];
 }
 
 function showProblems(errors) {
@@ -566,11 +575,12 @@ const fnLabel = (name) => (name.includes('#') ? `fn in ${name.slice(0, name.inde
  */
 function goalFor(kind, at) {
   const lines = editor.breakpoints;
-  if (kind === 'cursor') return { after: at?.step ?? 0, depth: -1, lines: lines.add(editor.caretLine) };
-  if (kind === 'back') return { before: at.step, depth: at.depth, lines };
-  if (kind === 'back-continue') return { before: at.step, depth: -1, lines };
+  const watch = [...watched];
+  if (kind === 'cursor') return { after: at?.step ?? 0, depth: -1, lines: lines.add(editor.caretLine), watch };
+  if (kind === 'back') return { before: at.step, depth: at.depth, lines, watch };
+  if (kind === 'back-continue') return { before: at.step, depth: -1, lines, watch };
   const depth = !at ? (kind === 'continue' ? -1 : Infinity) : { into: Infinity, over: at.depth, out: at.depth - 1, continue: -1 }[kind];
-  return { after: at?.step ?? 0, depth, lines };
+  return { after: at?.step ?? 0, depth, lines, watch };
 }
 
 /** Start stepping through the frame shown: stop at its first line, or with 'continue' at the first breakpoint. */
@@ -592,7 +602,7 @@ function startDebug(kind = 'into') {
   runner.debug(r, goalFor(kind, null));
   $('#timeline').hidden = true;
   $('#debugbar').hidden = false;
-  $('#dbg-label').textContent = `frame ${at.cur} · running to ${kind === 'into' || kind === 'over' ? 'the first line' : kind === 'cursor' ? `line ${editor.caretLine}` : 'the first breakpoint'}…`;
+  $('#dbg-label').textContent = `frame ${at.cur} · running to ${kind === 'into' || kind === 'over' ? 'the first line' : (debugging.aim ?? 'the end')}…`;
   selectTab('state');
 }
 
@@ -607,7 +617,9 @@ function debugStep(kind) {
 /** What a step is looking for, if it might not find it before the frame ends. */
 function aimOf(kind) {
   if (kind === 'cursor') return `line ${editor.caretLine}`;
-  return kind === 'continue' && editor.breakpoints.size ? 'a breakpoint' : null;
+  if (kind !== 'continue') return null;
+  const aims = [editor.breakpoints.size && 'a breakpoint', watched.size && `a change to ${[...watched].join(' or ')}`].filter(Boolean);
+  return aims.length ? aims.join(' or ') : null;
 }
 
 /** Where a step stopped (see debugFrame); null-ish fields mean it ran to the end or failed. */
@@ -623,6 +635,11 @@ function showStop(stop, frame) {
     const n = stop.steps;
     const aim = debugging.aim;
     stopDebug();
+    if (stop.changed) {
+      const c = stop.changed;
+      editor.goTo(c.line, 1);
+      return flashNote(`frame ${frame}: ${c.name} changed from ${c.from} to ${c.to} on line ${c.line}, as the frame ended`);
+    }
     return flashNote(`frame ${frame} ran to its end${aim ? ` without reaching ${aim}` : ''} (${n.toLocaleString('en-US')} step${n === 1 ? '' : 's'})`);
   }
   debugging.stop = stop;
@@ -631,7 +648,11 @@ function showStop(stop, frame) {
     $('#dbg-label').textContent = `frame ${frame} · line ${stop.line} failed`;
   } else {
     editor.setDebugLine(stop.line);
-    $('#dbg-label').textContent = `frame ${frame} · step ${stop.step.toLocaleString('en-US')} · ${fnLabel(stop.stack.at(-1)?.fn ?? 'frame')} line ${stop.line}`;
+    const c = stop.changed;
+    $('#dbg-label').textContent = c
+      ? `frame ${frame} · ${c.name}: ${c.from} → ${c.to} on line ${c.line}`
+      : `frame ${frame} · step ${stop.step.toLocaleString('en-US')} · ${fnLabel(stop.stack.at(-1)?.fn ?? 'frame')} line ${stop.line}`;
+    $('#dbg-label').title = $('#dbg-label').textContent;
   }
   for (const id of ['#dbg-continue', '#dbg-over', '#dbg-into', '#dbg-out']) $(id).disabled = !!stop.error;
   $('#dbg-out').disabled ||= stop.stack.length <= 1;
@@ -656,13 +677,26 @@ function showValues() {
 function renderDebugVars() {
   const box = $('#tab-state .debug-vars');
   const stop = debugging?.stop;
+  const appearing = box.hidden && !!stop;
   box.hidden = !stop;
   if (!stop) return;
+  if (appearing) $('#tab-state').scrollTop = 0; // where it stopped, not the row of the global watched
   const where = box.querySelector('.debug-where');
   where.classList.toggle('error', !!stop.error);
   where.textContent = stop.error
     ? `Frame ${debugging.frame} failed on line ${stop.line}: ${stop.error}`
     : `Frame ${debugging.frame}, stopped ${stop.loop ? 'at the loop on' : 'before'} line ${stop.line}${stop.loop ? ', about to test it again' : ''}.`;
+  if (stop.changed) {
+    // what changed, and a link to the line that changed it
+    const c = stop.changed;
+    const b = document.createElement('button');
+    b.className = 'link';
+    b.textContent = `line ${c.line}`;
+    b.addEventListener('click', () => editor.goTo(c.line, 1));
+    const what = document.createElement('b');
+    what.textContent = c.name;
+    where.prepend(what, ` changed from ${c.from} to ${c.to} on `, b, c.fn ? ` in ${fnLabel(c.fn)}. ` : '. ');
+  }
   const list = box.querySelector('.debug-stack');
   list.replaceChildren(
     ...[...stop.stack].reverse().map((f, i) => {
@@ -942,6 +976,8 @@ function showSnapshot(entries, errors) {
   if (activeTab === 'state') renderState();
 }
 
+const EYE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>';
+
 function renderState() {
   const body = $('#tab-state > .vars tbody');
   const note = $('#tab-state .state-note');
@@ -954,7 +990,7 @@ function renderState() {
   note.textContent = !snapshot.length
     ? 'This program has no globals or arrays of its own.'
     : running
-      ? 'Updated as the program runs. Click a number, a bool or a function to change it.'
+      ? 'Updated as the program runs. Click a number, a bool or a function to change it, or the eye next to a global to pause when a frame changes it.'
       : debugging
         ? 'Globals and arrays as they are at this point of the frame.'
         : runner.paused
@@ -964,9 +1000,24 @@ function renderState() {
   if (body.dataset.names !== names) {
     body.dataset.names = names;
     body.innerHTML = snapshot
-      .map((e) => `<tr data-name="${escapeHtml(e.name)}"><th>${escapeHtml(e.name)}</th><td class="val"></td><td class="ty">${escapeHtml(e.type)}</td></tr>`)
+      .map(
+        (e) =>
+          `<tr data-name="${escapeHtml(e.name)}"><th>${e.watchable ? `<button class="watch" aria-label="Pause when ${escapeHtml(e.name)} changes">${EYE_ICON}</button>` : ''}${escapeHtml(e.name)}</th><td class="val"></td><td class="ty">${escapeHtml(e.type)}</td></tr>`,
+      )
       .join('');
+    body.querySelectorAll('button.watch').forEach((b) =>
+      b.addEventListener('click', () => {
+        const name = b.closest('tr').dataset.name;
+        setWatched(watched.has(name) ? [...watched].filter((n) => n !== name) : [...watched, name]);
+        renderState();
+      }),
+    );
   }
+  body.querySelectorAll('button.watch').forEach((b) => {
+    const on = watched.has(b.closest('tr').dataset.name);
+    b.setAttribute('aria-pressed', String(on));
+    b.title = on ? 'Pausing when a frame changes it: click to stop' : 'Pause when a frame changes it, at the line that does';
+  });
   snapshot.forEach((e, i) => {
     const row = body.rows[i];
     const ty = row.querySelector('.ty');
